@@ -24,6 +24,10 @@
 - **Multi-kind asset linking**: Link `skills`, `agents`, `commands`, or any custom top-level kind directory into `.claude` (default) or any `--target` directory (e.g., `.agents`), with isolated lock tracking per target root.
 - **Remote Git skills**: Pull curated skills from third-party Git repositories via shallow `git clone --depth 1` (requires `git` on `PATH`) into `~/.agstow/skills/third-party/<repo>/` and manage them with `agstow remote`.
 - **Functional skill groups**: Organize skills into reusable groups (`~/.agstow/skill-groups.json`), subscribe projects with `agstow import`, unsubscribe cleanly with `agstow unimport`, and propagate updates across all subscribed projects with `agstow sync`.
+- **Asset catalog**: `agstow catalog` (alias `browse`) gives a read-only inventory of every mountable asset across the source library, synced third-party skills, and pending remote repositories, with fuzzy search and JSON output.
+- **Global project view & cleanup**: `agstow projects` lists every registered project with health summary; `projects prune` and `projects forget` clean stale central state without ever touching project files.
+- **One-shot diagnostics**: `agstow doctor` checks global config, remote cache consistency, project link health, and orphaned state, and can apply safe non-destructive fixes with `--fix` (user-modified targets are always left untouched).
+- **Shell completion**: `agstow completion <bash|zsh|fish|powershell>` emits ready-to-source completion scripts with dynamic group/repo/kind suggestions.
 - **Safe, preflight-checked operations**: Preflight validation protects unmanaged files, symlink ancestors, and group-owned skills before mutating disk state, with atomic single-file state replacement, exclusive file locks, and rollback on state write failures; `unlink` stays in sync with managed project config to prevent drift.
 - **Scoped proxy support**: Supports `http`, `https`, `socks5`, and `socks5h` proxies configured globally and passed strictly to `git` subprocesses during remote skill sync.
 - **Cross-platform**: Works on macOS, Linux, and Windows (native NTFS directory junctions for directories and hard links for files on Windows, with symbolic link fallback).
@@ -105,6 +109,10 @@ Place the compiled `agstow` binary somewhere on your `PATH`.
 | `agstow unlink \| remove \| rm \| clean [flags] <kind> [name...]` | Safely remove managed links (use `--all` or `kind=all` to remove all of a kind) and sync managed project config. |
 | `agstow apply [flags] [--prune] [--all]` | Apply configured project `links` and `skillGroups`. Use `--all` only on an unconfigured project to link all available kinds. |
 | `agstow status \| list \| ls [flags]` | Show all links tracked in the project+target lock file and report each entry's verified state (`ok`, `missing`, `broken`, or `changed`). |
+| `agstow catalog \| browse [kind] [--query <kw>] [--json] [--src <root>] [--config <path>]` | Read-only inventory of all mountable assets (skills by hierarchical qualified name, other kinds by relative path), synced `third-party/<repo>/<skill>` entries, pending remote repositories/selectors, and group membership annotations. |
+| `agstow projects [--json]` | List every registered project (sorted by project root) with target roots, subscribed groups, managed link counts, and health summary. |
+| `agstow projects prune [--dry-run] [--json]` | Remove zombie project state directories (project root deleted from disk, or fully empty records). Suspicious/corrupt directories are always kept. | 
+| `agstow projects forget [<path>] [--dry-run] [--json]` | Unregister one project by removing only its central state directory (defaults to the current directory; never touches project files or links). |
 | `agstow remote list \| ls` | List configured remote Git skill repositories and their sync/cache status. |
 | `agstow remote add <alias> [<git-url>] [--ref <ref>] --path <p>... [--name <n>] [--sync]` | Add a remote skill repository or append skill paths to an existing alias; pass `--sync` to fetch immediately. |
 | `agstow remote remove \| rm <alias> [--path <p>]` | Remove an entire remote repository or a single configured skill path. |
@@ -117,6 +125,8 @@ Place the compiled `agstow` binary somewhere on your `PATH`.
 | `agstow import [flags] <group>` | Subscribe the current project to `<group>` and link its skills. |
 | `agstow unimport [--target <dir>] [--dry-run] <group>` | Unsubscribe the current project from `<group>` and prune skills no longer needed by other groups or explicit links. |
 | `agstow sync [--dry-run] <group>` | Reconcile links across all registered projects subscribed to `<group>`. |
+| `agstow doctor [--all-projects] [--fix] [--json] [--config <path>]` | One-shot health diagnostics (global config, remote cache, project links, orphan state). Errors make the process exit non-zero after printing the full report. `--fix` only applies safe non-destructive repairs; user-modified (`changed`) targets are never overwritten. |
+| `agstow completion <bash\|zsh\|fish\|powershell>` | Print a ready-to-source shell completion script covering all commands, flags, and dynamic group/repo/kind suggestions. |
 
 Common flags supported across linking commands (`link`, `unlink`, `apply`, `status`, `import`):
 - `--src <dir>`: Override the asset library root.
@@ -128,13 +138,104 @@ Common flags supported across linking commands (`link`, `unlink`, `apply`, `stat
 
 ### External `--config` Contract
 
-- External `--config` files are **always strictly read-only overlays** and are never modified by `agstow`. Across all commands that accept `--config` (`apply`, `link`, `unlink`, `import`, `status`), passing a path that aliases, traverses, or resides anywhere inside `~/.agstow/` (covering global `agstow.json`, `skill-groups.json`, `remote-skills.lock.json`, central project `agstow.json`, `.state.lock`, and target lock files) or any link target being replaced, pruned, or unlinked is rejected read-only before acquiring any project state lock—with zero side effects (not even `.state.lock` is created)—and re-verified inside the lock on write commands.
+- External `--config` files are **always strictly read-only overlays** and are never modified by `agstow`. Across all commands that accept `--config` (`apply`, `link`, `unlink`, `import`, `status`, `catalog`, `doctor`), passing a path that aliases, traverses, or resides anywhere inside `~/.agstow/` (covering global `agstow.json`, `skill-groups.json`, `remote-skills.lock.json`, central project `agstow.json`, `.state.lock`, and target lock files) or any link target being replaced, pruned, or unlinked is rejected read-only before acquiring any project state lock—with zero side effects (not even `.state.lock` is created)—and re-verified inside the lock on write commands.
 - `apply --config <file>` and `link --config <file>` never modify the external `--config` file, never write overlay `links` or `skillGroups` into managed `~/.agstow/projects/<id>/agstow.json`, and never persist overlay-only `skillGroups` into lock `ownerGroups` (links installed solely via an overlay are recorded as direct links so they remain cleanly unlinkable); when not in `--dry-run` mode, they update that target root's lock file and patch only canonical `projectRoot` in managed project state (preserving all existing keys, unknown keys, and explicit empty arrays such as `"skillGroups": []`).
 - Environment variable expansion (`$VAR`, `${VAR}`, `%VAR%`) is performed in a single pass on raw CLI flags and external `--config` overlays only; persisted global and project config files are read literally without re-expansion.
 - `unlink --config <file>` removes matching managed links and updates that target root's lock file (unless `--dry-run` is also passed), never modifies the external `--config` file, and never modifies managed `~/.agstow/projects/<id>/agstow.json`.
 - `unlink` fails closed on group protection: it checks lock-recorded group ownership provenance and resolves subscribed `skillGroups` against both persisted project config and any overlay config, aborting before modifying files if either resolution fails or detects membership.
 - `import --config <file> <group>` records the imported group, roots, and `projectRoot` in managed project state without modifying the external `--config` file.
 - Without `--config`, a project's managed config binds to a single `targetRoot` once it has active `links` or `skillGroups`: write commands (`link`, `apply`, `import`) targeting a different `--target` without `--config` are rejected until you use the bound target, pass `--config`, or unlink/unimport first. `unlink` targets the specified `--target` lock file and only updates managed project `links` when `--config` is omitted and `--target` matches the managed `targetRoot`. Relative `--target` paths must stay inside the project root; targeting a directory outside the project requires an explicit absolute path. On case-insensitive filesystems (macOS APFS, Windows, and case-insensitive Linux mounts), case variants of the same existing target directory (such as `.Mixed` and `.mixed`) resolve to and reuse a single lock file.
+
+## Asset Catalog
+
+`agstow catalog` (alias `browse`) is a completely read-only inventory of everything `agstow` can mount. It never creates `~/.agstow/` or acquires locks, supports the external `--config` overlay under the same safety contract as other commands, and never writes to disk:
+
+```sh
+# Browse everything: source library kinds, synced third-party skills, pending remotes
+agstow catalog
+
+# Only skills, fuzzy-filtered case-insensitively across kind/name/group/source
+agstow catalog skills --query review
+
+# Structured JSON for scripts (empty lists serialize as [], never null)
+agstow catalog --json
+```
+
+Skills are listed by hierarchical qualified name (e.g. `custom/code-review`), other kinds by forward-slash relative path, and synced remote skills as `third-party/<repo-alias>/<skill-name>`. Entries carry an alphabetically sorted list of owning functional groups, and configured-but-unsynchronized remote repositories or selectors are reported in a `pending` section with a resync hint (`agstow update remote-skills`).
+
+## Registered Projects & Cleanup
+
+`agstow projects` is a read-only global view of every project registered under `~/.agstow/projects/`:
+
+```sh
+agstow projects
+# 2 registered project(s):
+# - /work/api-server
+#     health=ok, projectRoot on disk, targets=[.claude], groups=[backend], links=3 (ok=3 missing=0 broken=0 changed=0)
+# - /work/old-prototype
+#     health=orphan, projectRoot missing on disk, targets=[.claude], groups=[], links=2 (ok=0 missing=1 broken=0 changed=1)
+#     note: projectRoot is missing on disk
+
+agstow projects --json     # structured output for scripts
+```
+
+`projects prune` removes zombie state directories: projects whose root no longer exists on disk, and fully empty records (no links, no subscribed groups, no lock entries). Suspicious directories (corrupt or missing config, no `projectRoot`) are always kept and reported:
+
+```sh
+agstow projects prune --dry-run   # preview, zero writes
+agstow projects prune             # acquires the state lock, then removes
+```
+
+`projects forget` unregisters a single project (default: the current directory) by removing only its `~/.agstow/projects/<id>/` state directory — project files, links, and unmanaged content are never touched:
+
+```sh
+cd /path/to/your-project
+agstow projects forget --dry-run  # preview
+agstow projects forget            # remove central state only
+agstow projects forget /work/old-prototype
+```
+
+Unregistered paths fail with a clear message pointing at `agstow import`.
+
+## Health Diagnostics (`doctor`)
+
+`agstow doctor` runs four check families and prints a per-check report with `OK`, `WARN`, and `ERROR` levels. Any error makes the process exit non-zero — after the full report is printed, so scripts and humans still see everything:
+
+1. **Global config**: `~/.agstow/agstow.json` syntax, configured source root existence, proxy URL validity, `skill-groups.json` syntax, and whether every group member still resolves to a local or remote skill.
+2. **Remote cache consistency**: `foreignSkills` configuration vs `remote-skills.lock.json` vs the `~/.agstow/skills/third-party/` cache (never-synced repositories, missing cache entries, orphaned caches or lock entries).
+3. **Project link health**: `broken`, `missing`, `changed`, and declaration drift (declared in config/groups but absent from the lock, or lock entries nothing declares anymore).
+4. **Orphan state**: registered projects whose root is gone from disk, `projectRoot` hashes that don't match their `<project-sha256>` directory, or corrupt project config/lock files.
+
+```sh
+agstow doctor                    # global checks + current project
+agstow doctor --all-projects     # global checks + every registered project
+agstow doctor --json             # structured report for CI/scripts
+agstow doctor --fix              # apply safe repairs only
+```
+
+`--fix` performs only safe, non-destructive repairs — recreating missing declared links, re-pointing broken symlinks/junctions whose source still exists (including after the library was reorganized), and removing dead undeclared links plus their lock entries. **User-modified (`changed`) targets are never overwritten, deleted, or replaced**: they stay flagged as `WARN` with manual guidance — back up the replaced file or directory and remove it yourself; afterwards run `agstow apply` to relink it (or `agstow apply --prune` to drop the stale lock entry if you no longer want it managed). `agstow unlink` refuses changed targets, so removing a replaced target is always a manual step; never attempt to recreate an undeclared link with `agstow apply`. The final exit code always reflects the post-fix health.
+
+`--all-projects` and `--config` are mutually exclusive; an external `--config` is always read-only and never modified. `--fix` and `--config` cannot be combined.
+
+## Shell Completion
+
+```sh
+# bash: source from ~/.bashrc (macOS ships bash 3.2, where `source <(...)`
+# process substitution is unavailable — use the eval form there)
+source <(agstow completion bash)
+eval "$(agstow completion bash)"   # macOS bash 3.2 compatible
+
+# zsh: save to your fpath
+agstow completion zsh > "${fpath[1]}/_agstow"
+
+# fish
+agstow completion fish > ~/.config/fish/completions/agstow.fish
+
+# PowerShell
+agstow completion powershell | Out-String | Invoke-Expression
+```
+
+The scripts cover every command and common flag, and suggest group names (`group`/`import`/`unimport`/`sync`), remote aliases (`remote remove`), and asset kinds dynamically via the hidden read-only `agstow __complete` helper, which is fast, writes nothing, and stays silent when `~/.agstow/` is not initialized.
 
 ## Remote Skills
 
@@ -223,7 +324,7 @@ agstow group delete backend
 - When unlinking an explicitly configured item (without `--config` on the project's managed target root), `agstow` pre-computes and validates the updated lock and `~/.agstow/projects/<id>/agstow.json` against persisted project configuration before deleting links:
   - If all targets resolved by a selector are removed, that selector is dropped.
   - If a category selector (e.g., `custom`) or `*` is partially unlinked, `agstow` replaces it with the remaining qualified selectors and prints a notice so future `agstow apply` runs never resurrect removed links. Historical skill category selectors stay strictly scoped to their category `Group` (never falling back to an unrelated skill with the same name in another category if the category directory is missing; unverifiable splits abort before modifying anything).
-- For commands that accept `--config` (`apply`, `link`, `unlink`, `import`, and `status`), external `--config` overlays are checked read-only before acquiring `.state.lock` (and re-verified inside the lock on write commands) via POSIX kernel-order (`namei`) component-by-component symlink and `..` traversal (never pre-collapsing `..` across symlinks): if the overlay path aliases, traverses, or resides anywhere inside `~/.agstow/` or any affected link target, the command aborts with zero side effects.
+- For commands that accept `--config` (`apply`, `link`, `unlink`, `import`, `status`, `catalog`, and `doctor`), external `--config` overlays are checked read-only before acquiring `.state.lock` (and re-verified inside the lock on write commands) via POSIX kernel-order (`namei`) component-by-component symlink and `..` traversal (never pre-collapsing `..` across symlinks): if the overlay path aliases, traverses, or resides anywhere inside `~/.agstow/` or any affected link target, the command aborts with zero side effects.
 - Across `link`, `unlink`, `apply`, `apply --prune`, `import`, `unimport`, and `sync`, replaced or removed links are staged via same-directory `os.Rename` using short fixed-length temporary names (privilege-free on Windows for junctions, hard links, and symlinks) and state files are written via atomic replacement (refusing non-regular targets such as symlinks). If any lock write or central state update fails, `agstow` rolls back all created, replaced, and pruned/removed links, removes newly created empty parent directories, and restores the prior lock file (surfacing any rollback or post-commit cleanup error explicitly).
 - `agstow unimport <group>` uses lock-recorded ownership provenance (`ownerGroups` and `directOwner`) so links owned strictly by `<group>` are removed even if previously dropped from the group definition via `group remove`, while links originally created directly (via `link` or `apply --all`) or shared with another group are preserved—including across intervening `apply` and `sync` runs, which always retain existing `directOwner` flags on kept links. Overlay `--config` group links persist `ownerGroups` only when the group is subscribed in the project's persisted `skillGroups` **and** the target root matches the project's persisted subscribed `targetRoot`; overlay group links applied to another target root stay direct (`directOwner: true`) so plain `unlink --target <alt>` works cleanly, while `unlink --config <overlay>` still honors any `skillGroups` explicitly declared in that overlay file.
 

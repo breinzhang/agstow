@@ -24,6 +24,10 @@
 - **多类型资产链接**：支持将 `skills`、`agents`、`commands` 或任意自定义顶层类型目录链接至 `.claude`（默认）或任意 `--target` 目录（例如 `.agents`），每个目标目录独立记录锁账本。
 - **远程 Git Skills 管理**：通过浅克隆 `git clone --depth 1`（需本地安装 `git`）将第三方仓库中的精选 skill 同步到 `~/.agstow/skills/third-party/<repo>/`，并使用 `agstow remote` 全生命周期管理。
 - **功能型 Skill 分组**：在 `~/.agstow/skill-groups.json` 中按场景/角色组织技能分组；支持 `agstow import` 订阅、`agstow unimport` 干净退订，以及 `agstow sync` 跨项目批量同步变更。
+- **资产目录浏览**：`agstow catalog`（别名 `browse`）以完全只读方式盘点资产库中全部可挂载项、已同步的第三方技能与待更新的远程仓库，支持模糊搜索与 JSON 输出。
+- **全局项目视图与清理**：`agstow projects` 列出全部已登记项目及健康摘要；`projects prune` 与 `projects forget` 在绝不触碰项目文件的前提下清理中央残留状态。
+- **一键健康诊断**：`agstow doctor` 检查全局配置、远程缓存一致性、项目链接健康度与孤儿状态，`--fix` 仅执行安全无损修复（用户修改过的 `changed` 目标永不自动覆盖）。
+- **Shell 自动补全**：`agstow completion <bash|zsh|fish|powershell>` 输出开箱即用的补全脚本，支持 group/remote/kind 动态候选。
 - **安全预检与失败回滚**：执行任何变更前均进行预检，拦截路径穿越、目标目录内外符号链接祖先，绝不误删非 `agstow` 托管文件或受分组保护的技能；采用单文件原子替换、互斥文件锁与状态写入失败回滚机制；`unlink` 会自动同步项目托管配置，消除配置漂移。
 - **精细化代理支持**：支持 `http`、`https`、`socks5`、`socks5h` 代理，仅读取全局 `~/.agstow/agstow.json` 且仅在同步远程 Git skills 时传递给 `git` 子进程。
 - **跨平台支持**：完整支持 macOS、Linux 与 Windows（Windows 下目录优先原生 NTFS Junction、文件优先硬链接，并支持符号链接降级）。
@@ -105,6 +109,10 @@ go build -o agstow .
 | `agstow unlink \| remove \| rm \| clean [flags] <kind> [name...]` | 安全移除已托管的链接（使用 `--all` 或 `kind=all` 可移除该类型全部链接），并自动同步项目托管配置。 |
 | `agstow apply [flags] [--prune] [--all]` | 按项目配置的 `links` 和 `skillGroups` 应用链接；仅在未配置的项目上允许配合 `--all` 链接全部可用类型。 |
 | `agstow status \| list \| ls [flags]` | 查看当前项目与目标目录锁文件中记录的所有链接，并校验输出每项的实际状态（`ok`、`missing`、`broken` 或 `changed`）。 |
+| `agstow catalog \| browse [kind] [--query <关键词>] [--json] [--src <dir>] [--config <file>]` | 完全只读的资产目录盘点：按层级展示技能限定名、其他类型相对路径、已同步 `third-party/<repo>/<skill>` 条目、待更新远程仓库/选择器，并标注各技能所属功能分组。 |
+| `agstow projects [--json]` | 列出全部已登记项目（按项目根排序）及其 targetRoot、订阅分组、受管链接总数与健康摘要。 |
+| `agstow projects prune [--dry-run] [--json]` | 清理僵尸项目状态目录（项目根已从磁盘消失，或完全为空的记录）；疑似损坏的目录永远保留。 |
+| `agstow projects forget [<path>] [--dry-run] [--json]` | 注销单个项目，仅删除其中央状态目录（缺省为当前目录；绝不触碰项目文件或链接）。 |
 | `agstow remote list \| ls` | 列出已配置的远程 Git skill 仓库及其同步/缓存状态。 |
 | `agstow remote add <alias> [<git-url>] [--ref <ref>] --path <p>... [--name <n>] [--sync]` | 添加远程仓库或向已有别名追加 skill 路径；传入 `--sync` 可立即同步。 |
 | `agstow remote remove \| rm <alias> [--path <p>]` | 移除整个远程仓库或其中单个已配置的 skill 路径。 |
@@ -117,6 +125,8 @@ go build -o agstow .
 | `agstow import [flags] <group>` | 在当前项目订阅 `<group>` 并链接其包含的 skills。 |
 | `agstow unimport [--target <dir>] [--dry-run] <group>` | 取消当前项目对 `<group>` 的订阅，并安全清理不再被其他分组或显式链接需要的 skills。 |
 | `agstow sync [--dry-run] <group>` | 将 `<group>` 的最新成员变更同步到所有已订阅的注册项目。 |
+| `agstow doctor [--all-projects] [--fix] [--json] [--config <file>]` | 一键健康诊断（全局配置、远程缓存、项目链接、孤儿状态）。存在错误时先完整输出报告再以非零退出。`--fix` 仅执行安全无损修复；用户修改过的（`changed`）目标绝不覆盖。 |
+| `agstow completion <bash\|zsh\|fish\|powershell>` | 输出可直接 source/eval 的 Shell 补全脚本，覆盖全部命令、常用 flags 以及 group/remote/kind 动态候选。 |
 
 链接类命令（`link`、`unlink`、`apply`、`status`、`import`）支持的通用选项：
 - `--src <dir>`：临时覆盖资产库根目录。
@@ -128,13 +138,104 @@ go build -o agstow .
 
 ### 外部 `--config` 行为契约
 
-- 外部 `--config` 文件**始终为严格只读叠加层**，`agstow` 永不修改该文件。在所有支持 `--config` 的命令（`apply`、`link`、`unlink`、`import`、`status`）中，若传入的路径别名指向、穿过或位于 `~/.agstow/` 目录内任意位置（覆盖全局 `agstow.json`、`skill-groups.json`、`remote-skills.lock.json`、中央项目 `agstow.json`、`.state.lock` 与目标锁文件），或指向任何即将被替换、清理或移除的链接目标，都会在获取项目状态锁之前以只读预检直接拒绝（写入类命令会在持锁后二次校验），保证零副作用（连 `.state.lock` 都不会创建）。
+- 外部 `--config` 文件**始终为严格只读叠加层**，`agstow` 永不修改该文件。在所有支持 `--config` 的命令（`apply`、`link`、`unlink`、`import`、`status`、`catalog`、`doctor`）中，若传入的路径别名指向、穿过或位于 `~/.agstow/` 目录内任意位置（覆盖全局 `agstow.json`、`skill-groups.json`、`remote-skills.lock.json`、中央项目 `agstow.json`、`.state.lock` 与目标锁文件），或指向任何即将被替换、清理或移除的链接目标，都会在获取项目状态锁之前以只读预检直接拒绝（写入类命令会在持锁后二次校验），保证零副作用（连 `.state.lock` 都不会创建）。
 - `apply --config <file>` 与 `link --config <file>` 绝不修改外部 `--config` 文件，绝不把叠加配置中的 `links` 或 `skillGroups` 写入中央托管配置 `~/.agstow/projects/<id>/agstow.json`，也绝不将仅来自叠加配置的 `skillGroups` 持久化到锁文件的 `ownerGroups`（仅由叠加配置安装的链接按直接链接记录，可正常 `unlink` 或清理）；在非 `--dry-run` 模式下，会更新对应目标目录的锁文件，并仅在中央项目状态中更新规范化的 `projectRoot` 字段（原样保留所有既有键、未知字段与显式空数组如 `"skillGroups": []`）。
 - 环境变量展开（`$VAR`、`${VAR}`、`%VAR%`）仅对命令行原始参数与外部 `--config` 叠加文件执行单遍展开；持久化存储的全局配置与项目配置按字面量读取，绝不二次展开。
 - `unlink --config <file>` 会移除匹配的托管链接并更新该目标目录的锁文件（除非同时传入 `--dry-run`），绝不修改外部 `--config` 文件，也绝不修改中央项目托管配置 `~/.agstow/projects/<id>/agstow.json`。
 - `unlink` 对分组保护遵循 fail-closed 原则：同时检查锁文件记录的分组归属来源（`ownerGroups`）并分别结合持久化项目配置与叠加配置解析受保护的 `skillGroups`，任一解析失败或命中分组成员都会在修改磁盘前中止。
 - `import --config <file> <group>` 会将订阅分组、根目录与 `projectRoot` 记录到中央项目托管状态中，且不修改外部 `--config` 文件。
 - 未使用 `--config` 时，一旦项目已有非空的 `links` 或 `skillGroups`，其托管配置将绑定到单一 `targetRoot`：写入类命令（`link`、`apply`、`import`）在不传 `--config` 时若尝试写入不同 `--target` 会被拒绝，直到改用已绑定目标、传入 `--config` 或先执行 `unlink`/`unimport`。`unlink` 作用于指定 `--target` 的锁文件，且仅在未传 `--config` 且 `--target` 与项目托管 `targetRoot` 一致时更新托管 `links`。相对路径 `--target` 必须保持在项目根目录以内；指向项目外部目录必须使用显式绝对路径。在大小写不敏感的文件系统（macOS APFS、Windows 以及大小写不敏感的 Linux 挂载）上，指向同一已存在目录的大小写变体（如 `.Mixed` 与 `.mixed`）会解析并复用同一份锁文件。
+
+## 资产目录浏览
+
+`agstow catalog`（别名 `browse`）完全只读地盘点 `agstow` 可挂载的一切。它绝不创建 `~/.agstow/`，绝不获取任何锁，支持与其他命令相同安全契约的外部 `--config` 叠加，且零写盘：
+
+```sh
+# 浏览全部：资产库各类类型、已同步第三方技能、待更新远程仓库
+agstow catalog
+
+# 只看 skills，按 kind/name/group/source 大小写不敏感模糊过滤
+agstow catalog skills --query review
+
+# 供脚本使用的结构化 JSON（空列表序列化为 []，绝不输出 null）
+agstow catalog --json
+```
+
+技能按层级限定名展示（如 `custom/code-review`），其他类型按统一正斜杠的相对路径展示，已同步远程技能以 `third-party/<repo-alias>/<skill-name>` 列出。每项都附带按字母排序的所属功能分组列表；已配置但尚未同步的远程仓库或选择器会在 `pending` 区域单独提示，并给出重新同步指引（`agstow update remote-skills`）。
+
+## 全局项目视图与清理
+
+`agstow projects` 以只读方式展示 `~/.agstow/projects/` 下全部已登记项目：
+
+```sh
+agstow projects
+# 共 2 个已登记项目：
+# - /work/api-server
+#     health=ok, projectRoot 在磁盘上, targets=[.claude], groups=[backend], links=3 (ok=3 missing=0 broken=0 changed=0)
+# - /work/old-prototype
+#     health=orphan, projectRoot 磁盘缺失, targets=[.claude], groups=[], links=2 (ok=0 missing=1 broken=0 changed=1)
+#     note: projectRoot is missing on disk
+
+agstow projects --json     # 供脚本使用的结构化输出
+```
+
+`projects prune` 清理两类僵尸状态目录：项目根已从磁盘消失的项目，以及完全为空的记录（无 links、无订阅分组、无锁条目）。疑似损坏的目录（配置损坏、缺失 `projectRoot` 等）永远保留并报告：
+
+```sh
+agstow projects prune --dry-run   # 预览，零写盘
+agstow projects prune             # 先获取状态锁，再安全移除
+```
+
+`projects forget` 注销单个项目（缺省为当前目录），仅删除其 `~/.agstow/projects/<id>/` 状态目录——项目文件、链接及非托管内容绝不触碰：
+
+```sh
+cd /path/to/your-project
+agstow projects forget --dry-run  # 预览
+agstow projects forget            # 仅移除中央状态
+agstow projects forget /work/old-prototype
+```
+
+未登记的路径会得到明确提示，并指向 `agstow import`。
+
+## 健康诊断（doctor）
+
+`agstow doctor` 执行四大类检查并输出带 `OK`、`WARN`、`ERROR` 三级的逐项报告。存在任一错误时，进程在完整输出报告后以非零退出——脚本与人工都能看到全部信息：
+
+1. **全局配置**：`~/.agstow/agstow.json` 语法、sourceRoot 目录是否存在、proxy URL 合法性、`skill-groups.json` 语法，以及全部分组成员能否解析到本地或远程技能。
+2. **远程缓存一致性**：`foreignSkills` 配置 vs `remote-skills.lock.json` vs `~/.agstow/skills/third-party/` 缓存（未同步仓库、缓存缺失、孤立缓存或锁条目）。
+3. **项目链接健康度**：`broken`、`missing`、`changed` 及声明漂移（配置或分组已声明但锁中缺失，或锁中残留已无人声明的条目）。
+4. **孤儿状态**：已登记项目 projectRoot 磁盘不存在、`projectRoot` 哈希与目录名 `<project-sha256>` 不匹配、或项目配置/锁文件损坏。
+
+```sh
+agstow doctor                    # 全局检查 + 当前项目
+agstow doctor --all-projects     # 全局检查 + 全部已登记项目
+agstow doctor --json             # 供 CI/脚本使用的结构化报告
+agstow doctor --fix              # 仅执行安全修复
+```
+
+`--fix` 只执行安全无损修复——重建缺失的已声明链接、重指源仍存在的失效符号链接/junction（包括资产库重组后的场景）、清理失效无源的未声明链接及对应锁条目。**用户修改过的（`changed`）目标绝不覆盖、删除或强行替换**：它们保持 `WARN` 并提示手动处理——先自行备份并删除被替换的文件或目录；之后再按需运行 `agstow apply` 重建链接（若不再需要纳管，可运行 `agstow apply --prune` 清理过期锁条目）。`agstow unlink` 会拒绝 changed 目标，因此被替换目标的删除始终是手动步骤；绝不要试图用 `agstow apply` 重建未声明的链接。最终退出码始终反映修复后的真实健康度。
+
+`--all-projects` 与 `--config` 互斥；外部 `--config` 始终只读、绝不被修改。`--fix` 不能与 `--config` 组合使用。
+
+## Shell 自动补全
+
+```sh
+# bash：在 ~/.bashrc 中 source（macOS 自带 bash 3.2，不支持 `source <(...)`
+# 进程替换——请使用 eval 写法）
+source <(agstow completion bash)
+eval "$(agstow completion bash)"   # 兼容 macOS bash 3.2
+
+# zsh：保存到 fpath
+agstow completion zsh > "${fpath[1]}/_agstow"
+
+# fish
+agstow completion fish > ~/.config/fish/completions/agstow.fish
+
+# PowerShell
+agstow completion powershell | Out-String | Invoke-Expression
+```
+
+脚本覆盖全部命令与常用 flags，并通过隐藏的只读辅助命令 `agstow __complete` 动态提示 group 名称（`group`/`import`/`unimport`/`sync`）、remote 别名（`remote remove`）与资产类型；该辅助查询快速、零写盘，且在 `~/.agstow/` 未初始化时静默返回空输出。
 
 ## 远程 Skills 管理
 
@@ -223,7 +324,7 @@ agstow group delete backend
 - 在未使用 `--config` 且目标匹配项目托管 `targetRoot` 移除显式配置的资产时，`agstow` 会先结合持久化项目配置预计算并校验更新后的锁文件与 `~/.agstow/projects/<id>/agstow.json`：
   - 若某个 selector 解析出的全部目标均被移除，则直接删除该 selector。
   - 若某个分类 selector（例如 `custom`）或 `*` 仅移除了部分子项，`agstow` 会将其拆分为剩余项的精确限定 selector 并输出提示，确保后续 `agstow apply` 不会“复活”已移除的链接。历史上作为分类记录的 skill selector 始终严格限定在该分类的 `Group` 范围内（即便原分类目录已移除，也绝不会回退到其他分类中的同名 skill；若拆分覆盖关系无法验证，会在修改任何文件前直接中止）。
-- 对于支持 `--config` 的命令（`apply`、`link`、`unlink`、`import` 与 `status`），传入外部 `--config` 时会先在获取 `.state.lock` 之前执行只读预检（写入类命令并在持锁后二次校验），按 POSIX 内核顺序（`namei`）逐段展开路径、中间目录/文件符号链接与 `..`（绝不提前跨符号链接折叠 `..`）：若该配置文件别名指向、穿过或位于 `~/.agstow/` 目录内或任何受影响的链接目标内，命令会以零副作用拒绝执行。
+- 对于支持 `--config` 的命令（`apply`、`link`、`unlink`、`import`、`status`、`catalog` 与 `doctor`），传入外部 `--config` 时会先在获取 `.state.lock` 之前执行只读预检（写入类命令并在持锁后二次校验），按 POSIX 内核顺序（`namei`）逐段展开路径、中间目录/文件符号链接与 `..`（绝不提前跨符号链接折叠 `..`）：若该配置文件别名指向、穿过或位于 `~/.agstow/` 目录内或任何受影响的链接目标内，命令会以零副作用拒绝执行。
 - 在 `link`、`unlink`、`apply`、`apply --prune`、`import`、`unimport` 与 `sync` 中，被替换或移除的链接会使用短定长临时名通过同目录 `os.Rename` 暂存（Windows 下对 junction、hardlink 与 symlink 均无需管理员权限即可回滚），状态文件通过单文件原子替换写入（并拒绝覆盖符号链接等非普通文件）。若锁文件或中央状态写入失败，`agstow` 会统一回滚所有新建、替换、清理/移除的链接，清理新建的空父目录，并还原先前的锁文件内容（任何回滚或提交后清理失败都会明确返回错误）。
 - `agstow unimport <group>` 基于锁文件记录的归属来源（`ownerGroups` 与 `directOwner`）精确清理：仅由该分组引入的链接即便此前通过 `group remove` 移出了分组定义也能彻底清理，而原本通过 `link` 或 `apply --all` 直接创建、或仍被其他分组共用的链接会被安全保留——即使期间经过 `apply` 或 `sync`，保留链接上原有的 `directOwner` 标记也始终保持不变。通过 `--config` 叠加应用的分组链接仅当该分组位于项目持久化的 `skillGroups` **且**当前 `targetRoot` 与项目持久化的订阅 `targetRoot` 一致时才会写入 `ownerGroups`；应用到其他目标目录的叠加分组链接始终保持为直接归属（`directOwner: true`），因此直接运行 `unlink --target <alt>` 可正常移除，而在 `unlink --config <overlay>` 中仍会遵守该叠加配置文件显式声明的 `skillGroups` 保护。
 

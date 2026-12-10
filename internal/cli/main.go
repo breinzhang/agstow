@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +29,16 @@ const (
 )
 
 var errSourceRootNotConfigured = errors.New("sourceRoot is not configured")
+
+// stdoutWriter is the single sink for link-operation chatter (LINK/UNLINK/
+// SKIP/MISSING lines). It defaults to the process stdout and can be swapped
+// (e.g. to io.Discard by `doctor --fix --json`) without ever mutating the
+// global os.Stdout, which other code paths and tests may rely on.
+var stdoutWriter io.Writer = os.Stdout
+
+func printLine(a ...interface{}) {
+	fmt.Fprintln(stdoutWriter, a...)
+}
 
 type Config struct {
 	ProjectRoot   string                   `json:"projectRoot,omitempty"`
@@ -97,6 +108,13 @@ type LockEntry struct {
 }
 
 func Main() {
+	// Hidden dynamic-completion helper used by the generated shell scripts:
+	// `agstow __complete <groups|repos|kinds>` prints one word per line.
+	// It is read-only and silent on failure, so shells never show errors.
+	if len(os.Args) >= 3 && os.Args[1] == "__complete" {
+		completionCandidates(os.Args[2])
+		return
+	}
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(2)
@@ -120,6 +138,14 @@ func Main() {
 		err = cmdUnlink(os.Args[2:])
 	case "status", "list", "ls":
 		err = cmdStatus(os.Args[2:])
+	case "catalog", "browse":
+		err = cmdCatalog(os.Args[2:])
+	case "projects":
+		err = cmdProjects(os.Args[2:])
+	case "doctor":
+		err = cmdDoctor(os.Args[2:])
+	case "completion":
+		err = cmdCompletion(os.Args[2:])
 	case "remote":
 		err = cmdRemote(os.Args[2:])
 	case "group":
@@ -130,7 +156,7 @@ func Main() {
 		printUsage()
 		return
 	case "version", "--version":
-		fmt.Println(appName + " v0.1.0")
+		fmt.Println(appName + " v0.2.0")
 		return
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
@@ -154,6 +180,12 @@ Usage:
   %[1]s link [--config <path>] [--src <root>] [--target .claude] [--force] [--dry-run] <skills|kind|all> [name...]
   %[1]s unlink [--config <path>] [--src <root>] [--target .claude] [--dry-run] <skills|kind|all> [--all] [name...]
   %[1]s status|list|ls [--config <path>] [--target .claude]
+  %[1]s catalog|browse [kind] [--query <keyword>] [--json] [--src <root>] [--config <path>]
+  %[1]s projects [--json]
+  %[1]s projects prune [--dry-run] [--json]
+  %[1]s projects forget [<project-path>] [--dry-run] [--json]
+  %[1]s doctor [--all-projects] [--fix] [--json] [--config <path>]
+  %[1]s completion <bash|zsh|fish|powershell>
   %[1]s remote list|ls
   %[1]s remote add <repo-alias> [<git-url>] [--ref <ref>] --path <path> [--path <path>...] [--name <name>] [--sync]
   %[1]s remote remove|rm <repo-alias> [--path <path>]
@@ -256,17 +288,17 @@ func cmdApply(args []string) error {
 		return err
 	}
 
-	// Read-only pre-checks before acquiring the per-project state lock so
 	// Pre-lock read-only checks BEFORE taking the project state lock so
 	// rejected commands (external --config aliasing managed state/lock files or
 	// affected link targets, or bare `apply` on an unconfigured project) have
 	// zero side effects and do not even create ~/.agstow/projects/<id>/.state.lock.
+	// P0 cleanup: run the external --config safety preflight before any config
+	// read, even in --dry-run mode, so configs aliasing managed state are
+	// rejected with the unified alias error instead of a JSON parse error.
+	if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
+		return err
+	}
 	if !opts.DryRun {
-		if opts.ConfigPath != "" {
-			if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
-				return err
-			}
-		}
 		readOpts := *opts
 		readOpts.DryRun = true
 		preCfg, err := loadEffectiveConfig(readOpts)
@@ -521,13 +553,15 @@ func cmdLink(args []string) error {
 		return opLog.commit()
 	}
 
+	// P0 cleanup: preflight external --config before reading it, even in
+	// --dry-run mode, so aliasing configs fail with zero side effects.
+	if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
+		return err
+	}
 	if opts.DryRun {
 		return run()
 	}
 	if opts.ConfigPath != "" {
-		if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
-			return err
-		}
 		readOpts := *opts
 		readOpts.DryRun = true
 		preCfg, err := loadEffectiveConfig(readOpts)
@@ -645,13 +679,15 @@ func cmdUnlink(args []string) error {
 		return unlinkItems(cfg, *opts, kind, names, *allFlag)
 	}
 
+	// P0 cleanup: preflight external --config before reading it, even in
+	// --dry-run mode, so aliasing configs fail with zero side effects.
+	if err := preflightExternalConfigBeforeLock(*opts, true); err != nil {
+		return err
+	}
 	if opts.DryRun {
 		return run()
 	}
 	if opts.ConfigPath != "" {
-		if err := preflightExternalConfigBeforeLock(*opts, true); err != nil {
-			return err
-		}
 		readOpts := *opts
 		readOpts.DryRun = true
 		preCfg, err := loadEffectiveConfig(readOpts)
@@ -3124,7 +3160,7 @@ func linkItemsDryRun(items []LinkItem, opts Options) (map[string]struct{}, error
 		return nil, err
 	}
 	if len(items) == 0 {
-		fmt.Println("nothing to link")
+		printLine("nothing to link")
 		return map[string]struct{}{}, nil
 	}
 	opts.DryRun = true
@@ -3142,7 +3178,7 @@ func linkItemsDryRun(items []LinkItem, opts Options) (map[string]struct{}, error
 
 func applyLinksToLock(items []LinkItem, opts Options, lock *Lock, opLog *linkOpLog, mode ownershipUpdateMode) (map[string]struct{}, error) {
 	if len(items) == 0 {
-		fmt.Println("nothing to link")
+		printLine("nothing to link")
 		return map[string]struct{}{}, nil
 	}
 	targetSet := map[string]struct{}{}
@@ -3268,15 +3304,15 @@ func ensureLinkWithLog(it LinkItem, opts Options, existing *LockEntry, opLog *li
 		return "", err
 	}
 	if linkType != "" {
-		fmt.Println("SKIP", it.Target, "already linked")
+		printLine("SKIP", it.Target, "already linked")
 		return linkType, nil
 	}
 	action := fmt.Sprintf("LINK %s %-32s %s -> %s", it.Kind, it.Name, it.Target, it.Source)
 	if opts.DryRun {
 		if replace {
-			fmt.Println("REPLACE", it.Target, "->", it.Source)
+			printLine("REPLACE", it.Target, "->", it.Source)
 		} else {
-			fmt.Println(action)
+			printLine(action)
 		}
 		return "symlink", nil
 	}
@@ -3314,7 +3350,7 @@ func ensureLinkWithLog(it LinkItem, opts Options, existing *LockEntry, opLog *li
 		}
 		return "", errors.Join(append([]error{err}, cleanupErrs...)...)
 	}
-	fmt.Println(action)
+	printLine(action)
 	if opLog != nil {
 		if replace {
 			opLog.recordReplaced(it.Target, stagedPath)
@@ -3451,7 +3487,7 @@ func unlinkItems(cfg Config, opts Options, kind string, names []string, all bool
 		return fmt.Errorf("no managed %s links matched: %s", kind, strings.Join(unmatched, ", "))
 	}
 	if len(candidates) == 0 {
-		fmt.Println("nothing to unlink")
+		printLine("nothing to unlink")
 		return nil
 	}
 
@@ -4106,17 +4142,17 @@ func removeLink(targetRoot string, entry LockEntry, dryRun bool) error {
 		return err
 	}
 	if !exists {
-		fmt.Println("MISSING", entry.Target)
+		printLine("MISSING", entry.Target)
 		return nil
 	}
 	if dryRun {
-		fmt.Println("UNLINK", entry.Target)
+		printLine("UNLINK", entry.Target)
 		return nil
 	}
 	if err := os.Remove(entry.Target); err != nil {
 		return err
 	}
-	fmt.Println("UNLINK", entry.Target)
+	printLine("UNLINK", entry.Target)
 	return nil
 }
 
@@ -4126,7 +4162,7 @@ func stageRemoveLinkWithLog(targetRoot string, entry LockEntry, opLog *linkOpLog
 		return err
 	}
 	if !exists {
-		fmt.Println("MISSING", entry.Target)
+		printLine("MISSING", entry.Target)
 		return nil
 	}
 	stagedPath, err := stagePathAside(entry.Target)
@@ -4140,7 +4176,7 @@ func stageRemoveLinkWithLog(targetRoot string, entry LockEntry, opLog *linkOpLog
 			return fmt.Errorf("removed link %s but failed to remove staged backup %s: %w", entry.Target, stagedPath, rmErr)
 		}
 	}
-	fmt.Println("UNLINK", entry.Target)
+	printLine("UNLINK", entry.Target)
 	return nil
 }
 
@@ -4305,6 +4341,293 @@ func writeLock(targetRoot string, lock Lock) error {
 	return atomicWriteFile(p, append(data, '\n'), 0600)
 }
 
+// writeLockForProject is the process-CWD-independent twin of writeLock: it
+// resolves the lock file for targetRoot relative to projectRoot instead of
+// os.Getwd, so batch operations (doctor --all-projects --fix) always write
+// the TARGET project's ~/.agstow/projects/<sha>/locks/ file.
+func writeLockForProject(projectRoot, targetRoot string, lock Lock) error {
+	canonTargetRoot, err := resolveTargetRootForProject(projectRoot, targetRoot)
+	if err != nil {
+		return err
+	}
+	if err := prepareLockForWrite(canonTargetRoot, &lock); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(lock, "", "  ")
+	if err != nil {
+		return err
+	}
+	p, err := lockPathForProject(projectRoot, targetRoot)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(p, append(data, '\n'), 0600)
+}
+
+// readLockForProject is the process-CWD-independent twin of readLock: the
+// targetRoot is always resolved against projectRoot, never against os.Getwd.
+func readLockForProject(projectRoot, targetRoot string) (Lock, error) {
+	canonTargetRoot, err := resolveTargetRootForProject(projectRoot, targetRoot)
+	if err != nil {
+		return Lock{}, err
+	}
+	p, err := lockPathForProject(projectRoot, targetRoot)
+	if err != nil {
+		return Lock{}, err
+	}
+	lock, ok, err := readLockFileIfExists(p)
+	if err != nil {
+		return Lock{}, err
+	}
+	if !ok {
+		return Lock{Version: 1, TargetRoot: canonTargetRoot}, nil
+	}
+	if err := validateLockForTargetRoot(lock, canonTargetRoot, p); err != nil {
+		return Lock{}, err
+	}
+	return lock, nil
+}
+
+// resolveTargetRootForProject resolves targetRoot against projectRoot instead
+// of the current working directory. Absolute target roots pass through
+// unchanged (after canonicalization); relative target roots are interpreted
+// as children of projectRoot.
+func resolveTargetRootForProject(projectRoot, targetRoot string) (string, error) {
+	if filepath.IsAbs(targetRoot) {
+		return canonicalTargetRootPath(targetRoot)
+	}
+	canonProjectRoot, err := canonicalTargetRootPath(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	return canonicalTargetRootPath(filepath.Join(canonProjectRoot, targetRoot))
+}
+
+// lexicalPathEqual compares two paths purely lexically: Clean both sides and
+// compare strings (case-insensitively on Windows). It never touches the
+// filesystem, so a symlink loop-back (two spellings resolving to the same
+// inode) can never make two different paths compare equal.
+func lexicalPathEqual(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+// lexicalPathWithin reports whether target is lexically inside base (strictly
+// below it: base itself does not count). The check is purely lexical — a
+// filepath.Rel containment test with no errno beyond the Rel itself — so it
+// can never be fooled by symlinks that make two distinct spellings share an
+// inode. filepath.Rel already compares volume names case-insensitively on
+// Windows.
+func lexicalPathWithin(base, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		baseVol := filepath.VolumeName(filepath.Clean(base))
+		targetVol := filepath.VolumeName(filepath.Clean(target))
+		if baseVol != "" && !strings.EqualFold(baseVol, targetVol) {
+			return false
+		}
+	}
+	return true
+}
+
+// validateTargetRootBoundaryForProject enforces, without consulting the
+// process CWD, that a relative targetRoot stays inside projectRoot and that
+// no path component from projectRoot down to targetRoot is a symbolic link.
+// The absolute branch never dereferences the target before checking it: every
+// segment is Lstat'ed on the RAW path (target itself, every existing ancestor,
+// leaf must be a real directory), so a symlinked ancestor can never smuggle a
+// target past the boundary check via EvalSymlinks.
+func validateTargetRootBoundaryForProject(projectRoot, targetRoot string) error {
+	absProjectRoot, err := absoluteCleanPath(projectRoot)
+	if err != nil {
+		return err
+	}
+	if filepath.IsAbs(targetRoot) {
+		clean := filepath.Clean(targetRoot)
+		// Reject a symlinked targetRoot itself before any dereference.
+		if info, lerr := os.Lstat(clean); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("targetRoot %s is a symbolic link", clean)
+		}
+		// The symlink check must run on the RAW target path, never on an
+		// EvalSymlinks-dereferenced canonicalization: dereferencing first
+		// would silently follow a hostile symlinked ancestor (e.g.
+		// <project>/linkdir -> /elsewhere) and pass a targetRoot that
+		// escapes the project. Every branch below therefore walks and
+		// Lstats the RAW path segments; canonical paths are only used to
+		// decide the anchor, never to skip segment checks.
+		canonProject, perr := canonicalTargetRootPath(absProjectRoot)
+		if perr != nil {
+			return perr
+		}
+		// All classification below is PURELY LEXICAL (lexicalPathEqual /
+		// lexicalPathWithin): any inode-based equality (os.SameFile via
+		// sameCleanPath) would let a symlink loop-back — e.g. ws-link ->
+		// real-ws making ws-link/proj and real-ws/proj the same directory —
+		// compare equal to the canonical project root and silently skip the
+		// ancestor walk. Lstat'ing still happens on every RAW ancestor segment
+		// below; only the decision of WHERE to start the walk is lexical.
+		walkRawAncestors := func(anchor, stop string) error {
+			for p := filepath.Dir(clean); ; p = filepath.Dir(p) {
+				// Pure string comparison for the stop condition — never
+				// os.SameFile, which the loop-back symlink could satisfy at
+				// the wrong depth and cut the walk short.
+				if lexicalPathEqual(p, stop) || !lexicalPathWithin(anchor, p) {
+					break
+				}
+				info, err := os.Lstat(p)
+				if err != nil {
+					if os.IsNotExist(err) {
+						continue
+					}
+					return err
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("targetRoot %s has symbolic link ancestor: %s", clean, p)
+				}
+			}
+			return nil
+		}
+		// walkLeafAncestors validates the raw target from its own volume root
+		// up: every existing ancestor segment is Lstat'ed so a raw path that
+		// leaves the project through one symlink and re-enters it through
+		// another (linkdir -> outside, outside/reenter -> project/proj) is
+		// fully rejected. This is the fallback anchor for raw paths that are
+		// lexically OUTSIDE the project; it must never be skippable via
+		// inode-equality with the project or target root.
+		walkLeafAncestors := func() error {
+			vol := filepath.VolumeName(clean)
+			anchor := vol + string(filepath.Separator)
+			for p := filepath.Dir(clean); ; p = filepath.Dir(p) {
+				if lexicalPathEqual(p, anchor) || !lexicalPathWithin(anchor, p) {
+					break
+				}
+				info, err := os.Lstat(p)
+				if err != nil {
+					if os.IsNotExist(err) {
+						continue
+					}
+					return err
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("targetRoot %s has symbolic link ancestor: %s", clean, p)
+				}
+			}
+			return nil
+		}
+		switch {
+		case lexicalPathEqual(canonProject, clean) || lexicalPathWithin(canonProject, clean):
+			// Lexically inside the project: check every RAW path segment
+			// between the canonical project root and the target. The walk
+			// stops at the project root, so legitimate system prefixes such
+			// as the macOS /var -> /private/var alias never produce false
+			// positives while anything BELOW the project root is still
+			// checked verbatim. When the raw spelling equals the project root
+			// itself there are no ancestor segments, but the leaf Lstat below
+			// still applies.
+			if !lexicalPathEqual(canonProject, clean) {
+				if err := walkRawAncestors(canonProject, canonProject); err != nil {
+					return err
+				}
+			}
+		case lexicalPathEqual(absProjectRoot, clean) || lexicalPathWithin(absProjectRoot, clean):
+			// Same project subtree expressed through a raw system alias
+			// (macOS /tmp -> /private/tmp): anchor the walk at the raw
+			// absolute project root so alias prefixes stay compatible while
+			// any symbolic link INSIDE the project (e.g.
+			// <project>/linkdir/...) is still rejected.
+			if !lexicalPathEqual(absProjectRoot, clean) {
+				if err := walkRawAncestors(absProjectRoot, absProjectRoot); err != nil {
+					return err
+				}
+			}
+		default:
+			// Target whose raw path is lexically outside the project: walk
+			// the RAW path from its own volume root so EVERY ancestor segment
+			// is still checked. This catches hostile layouts where the raw
+			// path leaves the project through a symlinked directory and
+			// re-enters it through another one (linkdir -> outside, outside/
+			// reenter -> project/proj): those paths are lexically inside the
+			// project prefix yet physically escape it, so the full root-up
+			// walk is the only sound check. The anchor comes from the TARGET's
+			// volume, not the project's — on cross-volume targets (C:\proj vs
+			// D:\dir, / vs /Volumes/usb) the project-root prefix would never
+			// appear in the target's parent chain and a project-anchored walk
+			// would abort before checking anything.
+			if err := walkLeafAncestors(); err != nil {
+				return err
+			}
+		}
+		// The leaf itself must not be a symlink and, if it exists, must be a
+		// real directory — verified on the RAW path so no dereference can
+		// hide either condition.
+		info, serr := os.Lstat(clean)
+		if serr != nil {
+			if os.IsNotExist(serr) {
+				return nil
+			}
+			return serr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("targetRoot %s is a symbolic link", clean)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("targetRoot %s is not a directory", clean)
+		}
+		return nil
+	}
+	canonProjectRoot, err := canonicalTargetRootPath(projectRoot)
+	if err != nil {
+		return err
+	}
+	absTargetRoot := filepath.Join(absProjectRoot, filepath.Clean(targetRoot))
+	relToProj, relErr := filepath.Rel(absProjectRoot, absTargetRoot)
+	if relErr != nil || relToProj == ".." || strings.HasPrefix(relToProj, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("relative targetRoot %q escapes project root %s", filepath.Clean(targetRoot), canonProjectRoot)
+	}
+	cur := absProjectRoot
+	for _, seg := range strings.Split(filepath.ToSlash(relToProj), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("targetRoot component %s is a symbolic link", cur)
+		}
+		// Every EXISTING segment — including the leaf itself — must be a
+		// directory: a regular file in the middle of the path is invalid, and
+		// a targetRoot that names an existing plain file is rejected too.
+		if !info.IsDir() {
+			if cur != absTargetRoot {
+				return fmt.Errorf("targetRoot component %s is not a directory", cur)
+			}
+			return fmt.Errorf("targetRoot %s is not a directory", cur)
+		}
+	}
+	// Final containment check on the canonical layout.
+	canonTarget, terr := canonicalTargetRootPath(absTargetRoot)
+	if terr != nil {
+		return terr
+	}
+	if !pathWithin(canonProjectRoot, canonTarget) {
+		return fmt.Errorf("relative targetRoot %q resolves outside project root %s", filepath.Clean(targetRoot), canonProjectRoot)
+	}
+	return nil
+}
+
 func lockPath(targetRoot string) (string, error) {
 	projectRoot, err := os.Getwd()
 	if err != nil {
@@ -4318,7 +4641,10 @@ func lockPathForProject(projectRoot, targetRoot string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canonTargetRoot, err := canonicalTargetRootPath(targetRoot)
+	// Resolve targetRoot against projectRoot — NEVER against the process
+	// working directory — so batch tools running in an unrelated CWD hit the
+	// right project's lock files.
+	canonTargetRoot, err := resolveTargetRootForProject(projectRoot, targetRoot)
 	if err != nil {
 		return "", err
 	}

@@ -350,13 +350,15 @@ func cmdImport(args []string) error {
 		return nil
 	}
 
+	// P0 cleanup: preflight external --config before reading it, even in
+	// --dry-run mode, so aliasing configs fail with zero side effects.
+	if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
+		return err
+	}
 	if opts.DryRun {
 		return run()
 	}
 	if opts.ConfigPath != "" {
-		if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
-			return err
-		}
 		groups, err := readSkillGroups()
 		if err != nil {
 			return err

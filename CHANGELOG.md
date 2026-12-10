@@ -5,6 +5,24 @@ All notable changes to `agstow` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+### Added
+- `agstow catalog` (alias `browse`) for a completely read-only, zero-write inventory of all mountable assets: skills by hierarchical qualified name, other kinds by forward-slash relative paths, synced `third-party/<repo>/<skill>` entries from `remote-skills.lock.json`, pending remote repositories/selectors with a resync hint, and alphabetical group-membership annotations; supports an optional positional `kind` filter, case-insensitive fuzzy `--query` matching across kind/name/group/source, structured `--json` output (empty lists serialize as `[]`), and the external `--config` overlay under the same strict pre-lock safety contract.
+- `agstow projects` global registered-project view (read-only): sorted by project root, showing target roots, subscribed groups, managed link counts, and per-project health summaries (`ok`/`missing`/`broken`/`changed` counts plus projectRoot-missing and abnormal-state annotations; entries without a resolvable `projectRoot` sort last by directory ID), with `--json` output.
+- `agstow projects prune [--dry-run]` to clean zombie project state directories (project root gone from disk, or fully empty records with no links, no groups, and no lock entries) under the project state lock, always keeping suspicious or corrupt non-empty directories, with `--json` output.
+- `agstow projects forget [<project-path>] [--dry-run]` to unregister a single project (defaulting to the current working directory) by removing only its central state directory — project files and links are never touched — with clear errors for unregistered projects, and `--json` output.
+- `agstow doctor [--all-projects] [--fix] [--json]` one-shot health diagnostics across four families: global config validity (`agstow.json` syntax, source root existence, proxy validity, `skill-groups.json` syntax, and group-member resolvability), remote cache consistency (`foreignSkills` vs `remote-skills.lock.json` vs the third-party cache: unsynced repos, missing caches, orphaned caches or lock entries), project link health (broken/missing/changed plus declaration drift in both directions), and orphan state (missing projectRoot, hash-vs-directory-name mismatch, corrupt project config or lock files). Results are reported at `OK`/`WARN`/`ERROR` levels; any error exits non-zero after printing the full report. Default scope is global checks plus the current project; `--all-projects` scans every registered project and is mutually exclusive with the read-only external `--config` overlay.
+- `doctor --fix` safe-repair mode honoring the global-groups-lock-before-project-lock ordering: recreating missing declared links whose source still exists, repairing broken symlinks/junctions whose source still exists (including after library reorganization, by re-resolving sources from the lock ledger), removing dead undeclared links plus their lock entries, and safely resyncing declared-missing links; user-modified (`changed`) targets are never overwritten, deleted, or replaced — they remain flagged as warnings with manual guidance, and the exit code always reflects post-fix health.
+- `agstow completion <bash|zsh|fish|powershell>` emitting ready-to-source/eval completion scripts covering all commands and common flags, with dynamic, read-only, fail-silent suggestions for group names (`group`/`import`/`unimport`/`sync`), remote aliases (`remote remove`), and asset kinds via the hidden `agstow __complete` helper.
+
+### Fixed
+- `--dry-run` runs of `apply`, `link`, `unlink`, and `import` now perform the external `--config` aliasing preflight before reading the config, so `--config` paths aliasing internal `~/.agstow/` state (such as an empty lock file) uniformly fail with the `must not alias` error instead of a JSON parse error, still with zero writes.
+- Removed a duplicated, unfinished comment line above the `cmdApply` flags in `internal/cli/main.go`.
+
+### Improved
+- Added a `lockStateFileBlocking` stub for non-mainstream platforms so builds with exotic `GOOS` values keep compiling.
+
 ## [0.1.0] - 2026-04-20
 
 ### Added
