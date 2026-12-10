@@ -1,0 +1,19 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Binaries
+agstow
+agstow.exe
+
+# Generated runtime files
+*.lock.json
+.claude/
+
+# Local worktrees
+.worktrees/
+worktrees/
+
+# Internal docs (never commit)
+Docs/
+docs/

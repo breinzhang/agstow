@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="agstow logo">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="accentSoft" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Container badge: high contrast on both light and dark GitHub themes -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#334155" stroke-width="2"/>
+
+  <!-- Subtle routing curves from central asset hub to workspace targets -->
+  <path d="M64 62 L64 78" fill="none" stroke="url(#accent)" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M50 54 C36 62 32 68 32 82" fill="none" stroke="url(#accent)" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M78 54 C92 62 96 68 96 82" fill="none" stroke="url(#accent)" stroke-width="3.5" stroke-linecap="round"/>
+
+  <!-- Central shared asset library hub (isometric stow cube) -->
+  <polygon points="64,22 86,34 64,46 42,34" fill="url(#accentSoft)" stroke="url(#accent)" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="42,34 64,46 64,62 42,50" fill="#1e293b" stroke="url(#accent)" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="86,34 64,46 64,62 86,50" fill="#0f172a" stroke="url(#accent)" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="64" cy="34" r="3.5" fill="#f8fafc"/>
+
+  <!-- Three stowed workspace target nodes (skills / agents / commands) -->
+  <rect x="22" y="84" width="20" height="20" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+  <circle cx="32" cy="94" r="3" fill="#38bdf8"/>
+
+  <rect x="54" y="84" width="20" height="20" rx="6" fill="#0f172a" stroke="url(#accent)" stroke-width="3"/>
+  <circle cx="64" cy="94" r="3" fill="#5eead4"/>
+
+  <rect x="86" y="84" width="20" height="20" rx="6" fill="#0f172a" stroke="#2dd4bf" stroke-width="3"/>
+  <circle cx="96" cy="94" r="3" fill="#2dd4bf"/>
+</svg>

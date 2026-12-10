@@ -1,0 +1,5 @@
+{
+  "sourceRoot": "/path/to/my-agent-library",
+  "targetRoot": ".claude",
+  "foreignSkills": []
+}
