@@ -107,10 +107,14 @@ func withProjectStateLockForHome(home, projectRoot string, fn func() error) erro
 	return withLockFile(filepath.Join(dir, projectStateLockFileName), fn)
 }
 
-func withLockFile(lockPath string, fn func() error) (retErr error) {
+func withLockFile(lockPath string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0755); err != nil {
 		return err
 	}
+	return withLockFileInExistingDir(lockPath, fn)
+}
+
+func withLockFileInExistingDir(lockPath string, fn func() error) (retErr error) {
 	file, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return fmt.Errorf("open state lock %s: %w", lockPath, err)

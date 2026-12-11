@@ -75,7 +75,7 @@ func TestDoctorExternalV1OmittedTargetOnMultiTargetProjectNoResidue(t *testing.T
 	}
 	betaOK := false
 	for _, c := range checks {
-		if c.Level == doctorLevelOK && strings.Contains(c.Message, "skills/beta") {
+		if c.Level == doctorLevelOK && strings.Contains(c.Message, filepath.Join("skills", "beta")) {
 			betaOK = true
 		}
 	}
@@ -100,13 +100,7 @@ func TestApplyDoctorExternalV1CrossTargetNoFirstTargetLeak(t *testing.T) {
 			t.Fatalf("apply --config (v1 overlay targeting .cursor): %v", err)
 		}
 		// .cursor must carry EXACTLY rules/style.md — no alpha leak from .agents.
-		cursorInfo, err := os.Lstat(filepath.Join(proj, ".cursor", "rules", "style.md"))
-		if err != nil {
-			t.Fatalf(".cursor/rules/style.md must exist after apply: %v", err)
-		}
-		if cursorInfo.Mode()&os.ModeSymlink == 0 {
-			t.Fatal(".cursor/rules/style.md must be a symlink")
-		}
+		assertLinkedTo(t, filepath.Join(proj, ".cursor", "rules", "style.md"), filepath.Join(src, "rules", "style.md"))
 		assertMissing(t, filepath.Join(proj, ".cursor", "skills", "alpha"))
 		assertMissing(t, filepath.Join(proj, ".cursor", "skills"))
 		// .agents must stay untouched.
@@ -118,8 +112,7 @@ func TestApplyDoctorExternalV1CrossTargetNoFirstTargetLeak(t *testing.T) {
 			t.Fatalf(".cursor lock = %#v, want exactly [rules/style.md]", lock.Entries)
 		}
 		// Doctor must confirm the state is clean with zero errors.
-		var report doctorReport
-		report, _, err = doctorJSONTolerant(t, "--json", "--config", overlay)
+		report, _, err := doctorJSONTolerant(t, "--json", "--config", overlay)
 		if err != nil {
 			t.Fatalf("doctor --config after cross-target apply must be clean: %v\nchecks: %+v", err, report)
 		}
@@ -278,7 +271,7 @@ func TestDoctorUnregisteredMultiSegmentRelativeTargetUsesCwdProjectRoot(t *testi
 		checks := doctorScopeChecks(report, "")
 		found := false
 		for _, c := range checks {
-			if strings.Contains(c.Message, "skills/alpha") && c.Level == doctorLevelOK {
+			if strings.Contains(c.Message, filepath.Join("skills", "alpha")) && c.Level == doctorLevelOK {
 				found = true
 			}
 		}

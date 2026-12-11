@@ -5,6 +5,17 @@ All notable changes to `agstow` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-11
+
+### Changed
+- Publish the macOS and Linux Homebrew formula to `breinzhang/homebrew-apps`.
+- Document `go install` as the Windows installation method and stop publishing Scoop manifests and Windows ZIP archives.
+
+### Fixed
+- Handle NTFS junctions on Windows and make the CI test fixtures portable.
+- Handle stale project prune candidates.
+- Report the Go module version in binaries installed with `go install`.
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

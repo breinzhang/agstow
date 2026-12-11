@@ -59,46 +59,19 @@ my-agent-library/
 
 ## Install
 
-### Prebuilt Binaries (GitHub Releases)
-
-Download the prebuilt archive (`tar.gz` on macOS/Linux, `zip` on Windows) for `amd64` or `arm64` from [GitHub Releases](https://github.com/breinzhang/agstow/releases), verify against `checksums.txt`, and place `agstow` on your `PATH`.
-
 ### Homebrew (macOS / Linux)
 
 ```sh
-brew install breinzhang/tap/agstow
+brew install breinzhang/apps/agstow
 ```
 
-### Scoop (Windows)
+### Windows (Go 1.27+)
 
 ```powershell
-scoop bucket add breinzhang https://github.com/breinzhang/scoop-bucket
-scoop install agstow
-```
-
-### Using `go install` (Go 1.27+)
-
-```sh
 go install github.com/breinzhang/agstow@latest
 ```
 
-### Build from Source
-
-```sh
-git clone https://github.com/breinzhang/agstow.git
-cd agstow
-go build -o agstow .
-```
-
-You can also inject build metadata at link time (used by GoReleaser for release builds):
-
-```sh
-go build -ldflags "-X github.com/breinzhang/agstow/internal/cli.Version=v1.0.0 -X github.com/breinzhang/agstow/internal/cli.Commit=$(git rev-parse --short HEAD) -X github.com/breinzhang/agstow/internal/cli.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o agstow .
-agstow version
-# agstow v1.0.0 (commit: <sha>, built: <utc-timestamp>)
-```
-
-Place the compiled `agstow` binary somewhere on your `PATH`.
+Make sure `GOBIN` (or `%USERPROFILE%\go\bin` with the default Go settings) is on your `PATH`, then run `agstow version`.
 
 ## Quick Start
 

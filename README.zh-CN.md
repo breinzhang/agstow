@@ -59,46 +59,19 @@ my-agent-library/
 
 ## 安装方式
 
-### 预编译二进制（GitHub Releases）
-
-前往 [GitHub Releases](https://github.com/breinzhang/agstow/releases) 下载对应平台的预编译归档（macOS/Linux 为 `tar.gz`，Windows 为 `zip`，覆盖 `amd64` 与 `arm64`），对照 `checksums.txt` 校验后将 `agstow` 放入 `PATH`。
-
 ### Homebrew（macOS / Linux）
 
 ```sh
-brew install breinzhang/tap/agstow
+brew install breinzhang/apps/agstow
 ```
 
-### Scoop（Windows）
+### Windows（需 Go 1.27+）
 
 ```powershell
-scoop bucket add breinzhang https://github.com/breinzhang/scoop-bucket
-scoop install agstow
-```
-
-### 使用 `go install`（需 Go 1.27+）
-
-```sh
 go install github.com/breinzhang/agstow@latest
 ```
 
-### 从源码编译
-
-```sh
-git clone https://github.com/breinzhang/agstow.git
-cd agstow
-go build -o agstow .
-```
-
-也可在编译时通过 `-ldflags` 注入版本构建信息（GoReleaser 发布管道默认采用相同方式）：
-
-```sh
-go build -ldflags "-X github.com/breinzhang/agstow/internal/cli.Version=v1.0.0 -X github.com/breinzhang/agstow/internal/cli.Commit=$(git rev-parse --short HEAD) -X github.com/breinzhang/agstow/internal/cli.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o agstow .
-agstow version
-# agstow v1.0.0 (commit: <sha>, built: <utc-timestamp>)
-```
-
-将编译生成的 `agstow` 可执行文件放入 `PATH` 即可。
+确认 `GOBIN`（使用 Go 默认设置时为 `%USERPROFILE%\go\bin`）已加入 `PATH`，然后运行 `agstow version`。
 
 ## 快速开始
 

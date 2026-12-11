@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -113,7 +114,7 @@ func treeSnapshot(t *testing.T, root string) map[string]string {
 				}
 			}
 			files[rel] = "dir"
-		} else if entry.Type()&os.ModeSymlink != 0 {
+		} else if entry.Type()&os.ModeSymlink != 0 || (runtime.GOOS == "windows" && entry.Type()&os.ModeIrregular != 0) {
 			target, err := os.Readlink(path)
 			if err != nil {
 				return err
@@ -176,10 +177,7 @@ func TestImportTracksReferencesWithLocalAndRemoteSources(t *testing.T) {
 	}
 	for name, want := range map[string]string{"one": filepath.Join(source, "skills", "local", "one"), "remote": remote} {
 		target := filepath.Join(project, ".claude", "skills", name)
-		got, err := os.Readlink(target)
-		if err != nil || got != want {
-			t.Fatalf("link %s=%q, err=%v; want %q", name, got, err, want)
-		}
+		assertLinkedTo(t, target, want)
 	}
 	if got := treeSnapshot(t, project); len(got) != 5 {
 		t.Fatalf("project must contain only two Skill symlinks and parents: %v", got)
@@ -521,10 +519,7 @@ func TestImportForceOnlyReplacesConflictingSymlink(t *testing.T) {
 		}
 	})
 	runGroupCommand(t, project, cmdImport, "--force", "编程")
-	got, err := os.Readlink(target)
-	if err != nil || got != filepath.Join(source, "skills", "local", "one") {
-		t.Fatalf("forced link=%q err=%v", got, err)
-	}
+	assertLinkedTo(t, target, filepath.Join(source, "skills", "local", "one"))
 }
 
 func TestCmdGroupCRUDAndDeleteProtection(t *testing.T) {

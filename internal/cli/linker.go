@@ -566,6 +566,15 @@ func inspectLinkForProject(projectRoot string, it LinkItem, opts Options, existi
 	if managedNonSymlinkLink(existing, it, st) {
 		return existing.LinkType, false, nil
 	}
+	// Windows reports junctions as reparse points, without ModeSymlink.
+	// Only replace a junction that still matches the recorded link.
+	if opts.Force && existing != nil && existing.LinkType == "junction" && st.Mode()&os.ModeIrregular != 0 {
+		entry := *existing
+		entry.Target = it.Target
+		if ok, err := checkLinkRemovalForProject(projectRoot, opts.TargetRoot, entry); err == nil && ok {
+			return "", true, nil
+		}
+	}
 	return "", false, fmt.Errorf("target exists and is not a symlink: %s", it.Target)
 }
 

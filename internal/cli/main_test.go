@@ -1387,7 +1387,7 @@ func TestCmdLinkWritesAndMergesProjectConfig(t *testing.T) {
 	}
 }
 
-func TestCmdLinkLeavesOnlySkillSymlinkInProject(t *testing.T) {
+func TestCmdLinkLeavesOnlySkillLinkInProject(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	projectRoot := filepath.Join(tmp, "project")
@@ -1417,13 +1417,7 @@ func TestCmdLinkLeavesOnlySkillSymlinkInProject(t *testing.T) {
 		t.Fatalf(".claude entries = %v, want only skills directory", claudeEntries)
 	}
 	target := filepath.Join(projectRoot, ".claude", "skills", "one")
-	info, err := os.Lstat(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("skill target mode = %v, want symlink", info.Mode())
-	}
+	assertLinkedTo(t, target, filepath.Join(sourceRoot, "skills", "custom", "one"))
 
 	stateDir, err := projectStateDir(projectRoot)
 	if err != nil {
@@ -1945,6 +1939,25 @@ func assertPathExists(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatalf("expected path to exist %s: %v", path, err)
+	}
+}
+
+func assertLinkedTo(t *testing.T, target, source string) {
+	t.Helper()
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" && info.Mode().IsRegular() {
+		sourceInfo, err := os.Stat(source)
+		if err != nil || !os.SameFile(info, sourceInfo) {
+			t.Fatalf("%s is not a hardlink to %s: %v", target, source, err)
+		}
+		return
+	}
+	dest, err := os.Readlink(target)
+	if err != nil || !samePathOrSameEval(dest, source, filepath.Dir(target)) {
+		t.Fatalf("link %s points to %q, want %q: %v", target, dest, source, err)
 	}
 }
 
