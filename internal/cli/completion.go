@@ -163,7 +163,7 @@ _%[1]s() {
 	local flags_group="--dry-run --git-exclude --no-git-exclude"
 	local flags_doctor="--all-projects --fix --json --config --git-exclude --no-git-exclude"
 	local flags_catalog="--query --json --src --config"
-	local flags_remote="--ref --path --name --sync"
+	local flags_remote="--ref --path --name --discover --sync"
 	local flags_proxy="--proxy"
 
 	if [[ "$cword" -le 1 ]]; then
@@ -228,17 +228,32 @@ _%[1]s() {
 			COMPREPLY=( $(compgen -W "$(__%[1]s_groups) $flags_group" -- "$cur") ) ;;
 		remote)
 			local sub="${COMP_WORDS[2]:-}"
-			case "$sub" in
-				add)
-					case "$prev" in
-						--ref|--path|--name) COMPREPLY=() ;;
-						*) COMPREPLY=( $(compgen -W "$flags_remote" -- "$cur") ) ;;
-					esac ;;
-				remove|rm)
-					COMPREPLY=( $(compgen -W "$(__%[1]s_repos) --path" -- "$cur") ) ;;
-				*)
-					COMPREPLY=( $(compgen -W "list ls add remove rm" -- "$cur") ) ;;
-			esac ;;
+			if [[ "$cword" -le 2 ]]; then
+				COMPREPLY=( $(compgen -W "list ls add remove rm pin unpin" -- "$cur") )
+			else
+				case "$sub" in
+					add)
+						case "$prev" in
+							--ref|--path|--name) COMPREPLY=() ;;
+							*) COMPREPLY=( $(compgen -W "$flags_remote" -- "$cur") ) ;;
+						esac ;;
+					remove|rm)
+						COMPREPLY=( $(compgen -W "$(__%[1]s_repos) --path" -- "$cur") ) ;;
+					pin)
+						if [[ "$cword" -eq 3 ]]; then
+							COMPREPLY=( $(compgen -W "$(__%[1]s_repos)" -- "$cur") )
+						else
+							COMPREPLY=()
+						fi ;;
+					unpin)
+						case "$prev" in
+							--ref) COMPREPLY=() ;;
+							*) COMPREPLY=( $(compgen -W "$(__%[1]s_repos) --ref" -- "$cur") ) ;;
+						esac ;;
+					*)
+						COMPREPLY=() ;;
+				esac
+			fi ;;
 		group)
 			local sub="${COMP_WORDS[2]:-}"
 			case "$sub" in
@@ -260,7 +275,12 @@ _%[1]s() {
 					COMPREPLY=( $(compgen -W "list ls show add remove rm delete del" -- "$cur") ) ;;
 			esac ;;
 		update)
-			COMPREPLY=( $(compgen -W "remote-skills" -- "$cur") ) ;;
+			local sub="${COMP_WORDS[2]:-}"
+			if [[ "$sub" == "remote-skills" && "$cword" -ge 3 ]]; then
+				COMPREPLY=( $(compgen -W "$(__%[1]s_repos)" -- "$cur") )
+			else
+				COMPREPLY=( $(compgen -W "remote-skills" -- "$cur") )
+			fi ;;
 		apply)
 			case "$prev" in
 				--config|--src|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
@@ -273,7 +293,7 @@ _%[1]s() {
 				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
 				*) COMPREPLY=( $(compgen -W "--config --target --agent" -- "$cur") ) ;;
 			esac ;;
-		version|help)
+		version|--version|-v|help|--help|-h)
 			COMPREPLY=() ;;
 		__complete)
 			COMPREPLY=() ;;
@@ -397,16 +417,28 @@ _%[1]s() {
 					if [[ ${#words} -ge 2 && "${words[2]}" == add ]]; then
 						shift words
 						(( CURRENT-- ))
-						_arguments '--ref[git ref]:ref:' '--path[selector]:selector:' '--name[skill name]:name:' '--sync[sync after add]' '1:alias:' '2:url:_urls'
+						_arguments '--ref[git ref]:ref:' '--path[selector]:selector:' '--name[skill name]:name:' '--discover[auto-discover SKILL.md paths]' '--sync[sync after add]' '1:alias:' '2:url:_urls'
 					elif [[ ${#words} -ge 2 && ( "${words[2]}" == remove || "${words[2]}" == rm ) ]]; then
 						shift words
 						(( CURRENT-- ))
 						local -a reps
 						reps=($(__%[1]s_repos))
 						_arguments '--path[selector]:selector:' '1:alias:($reps)'
+					elif [[ ${#words} -ge 2 && "${words[2]}" == pin ]]; then
+						shift words
+						(( CURRENT-- ))
+						local -a reps
+						reps=($(__%[1]s_repos))
+						_arguments '1:alias:($reps)' '2:commit-or-tag:'
+					elif [[ ${#words} -ge 2 && "${words[2]}" == unpin ]]; then
+						shift words
+						(( CURRENT-- ))
+						local -a reps
+						reps=($(__%[1]s_repos))
+						_arguments '--ref[update git ref]:ref:' '1:alias:($reps)'
 					else
 						local -a subs
-						subs=('list:list repositories' 'ls:list repositories' 'add:add repository' 'remove:remove repository' 'rm:remove repository')
+						subs=('list:list repositories' 'ls:list repositories' 'add:add repository' 'remove:remove repository' 'rm:remove repository' 'pin:pin repository to commit or tag' 'unpin:clear repository pin')
 						_describe -t rcmds 'remote subcommand' subs
 					fi
 					;;
@@ -430,7 +462,15 @@ _%[1]s() {
 					esac
 					;;
 				update)
-					_arguments '1:target:(remote-skills)'
+					if [[ ${#words} -ge 2 && "${words[2]}" == remote-skills ]]; then
+						shift words
+						(( CURRENT-- ))
+						local -a reps
+						reps=($(__%[1]s_repos))
+						_arguments '*:alias:($reps)'
+					else
+						_arguments '1:target:(remote-skills)'
+					fi
 					;;
 				init)
 					_arguments '--src[library root]:path:_files -/' '--target[target root]:path:_files -/' '--agent[default target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management by default]' '--no-git-exclude[disable git exclude management by default]' '--proxy[proxy url]:url:'
@@ -534,12 +574,16 @@ function __%[1]s_kind_names
 	printf '%%s\n' skills rules agents commands
 end
 
-complete -c %[1]s -n '__fish_seen_subcommand_from remote; and test (count (commandline -opc)) -eq 2' -a 'list ls add remove rm'
+complete -c %[1]s -n '__fish_seen_subcommand_from remote; and test (count (commandline -opc)) -eq 2' -a 'list ls add remove rm pin unpin'
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from remove rm; and test (count (commandline -opc)) -eq 3' -a '(__%[1]s_repos)' -d alias
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from remove rm; and not __fish_seen_subcommand_from add' -l path -d 'selector' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from pin; and test (count (commandline -opc)) -eq 3' -a '(__%[1]s_repos)' -d alias
+complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from unpin; and test (count (commandline -opc)) -eq 3' -a '(__%[1]s_repos)' -d alias
+complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from unpin' -l ref -d 'update git ref' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from group link unlink import' -l ref -d 'git ref' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from group link unlink import' -l path -d 'selector' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from group link unlink import' -l name -d 'skill name' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from group link unlink import' -l discover -d 'auto-discover SKILL.md paths'
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from group link unlink import' -l sync -d 'sync after add'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from group; and test (count (commandline -opc)) -eq 2' -a 'list ls show add remove rm delete del'
@@ -548,7 +592,8 @@ complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcomm
 complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from remote link unlink import' -l no-validate -d 'skip validation'
 complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcommand_from add remove rm; and not __fish_seen_subcommand_from remote link unlink import' -l kind -d 'asset kind' -r -a '(__%[1]s_kind_names)'
 
-complete -c %[1]s -n '__fish_seen_subcommand_from update' -a 'remote-skills' -d target
+complete -c %[1]s -n '__fish_seen_subcommand_from update; and not __fish_seen_subcommand_from remote-skills' -a 'remote-skills' -d target
+complete -c %[1]s -n '__fish_seen_subcommand_from update; and __fish_seen_subcommand_from remote-skills' -a '(__%[1]s_repos)' -d alias
 
 complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l src -d 'library root' -r -a '(__fish_complete_directories)'
 complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
@@ -673,12 +718,25 @@ Register-ArgumentCompleter -CommandName %[1]s -ScriptBlock {
 		}
 		'remote' {
 			$cands = @()
-			if ($sub -eq 'add') { $cands = @('--ref','--path','--name','--sync') }
-			elseif ($sub -in @('remove','rm')) {
+			$inSubArgs = ($elems.Count -ge 4 -or ($elems.Count -eq 3 -and $wordToComplete -eq ''))
+			if ($inSubArgs -and $sub -eq 'add') { $cands = @('--ref','--path','--name','--discover','--sync') }
+			elseif ($inSubArgs -and $sub -in @('remove','rm')) {
 				$repos = @(agstow-list repos)
 				$cands = $repos + @('--path')
 			}
-			else { $cands = @('list','ls','add','remove','rm') }
+			elseif ($inSubArgs -and $sub -eq 'pin') {
+				if ($elems.Count -eq 3 -or ($elems.Count -eq 4 -and $wordToComplete -ne '')) {
+					$cands = @(agstow-list repos)
+				}
+			}
+			elseif ($inSubArgs -and $sub -eq 'unpin') {
+				if ($prev -eq '--ref') { $cands = @() }
+				else {
+					$repos = @(agstow-list repos)
+					$cands = $repos + @('--ref')
+				}
+			}
+			elseif (-not $inSubArgs) { $cands = @('list','ls','add','remove','rm','pin','unpin') }
 			agstow-emit $cands $wordToComplete
 		}
 		'group' {
@@ -697,7 +755,12 @@ Register-ArgumentCompleter -CommandName %[1]s -ScriptBlock {
 			agstow-emit $cands $wordToComplete
 		}
 		'update' {
-			agstow-emit @('remote-skills') $wordToComplete
+			if ($sub -eq 'remote-skills' -and ($elems.Count -ge 4 -or ($elems.Count -eq 3 -and $wordToComplete -eq ''))) {
+				$repos = @(agstow-list repos)
+				agstow-emit $repos $wordToComplete
+			} else {
+				agstow-emit @('remote-skills') $wordToComplete
+			}
 		}
 		'init' {
 			agstow-emit @('--src','--target','--agent','--git-exclude','--no-git-exclude','--proxy') $wordToComplete

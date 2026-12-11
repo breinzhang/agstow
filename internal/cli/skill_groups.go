@@ -316,6 +316,10 @@ func readSkillGroupStore() (*skillGroupStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readSkillGroupStoreFromPath(path)
+}
+
+func readSkillGroupStoreFromPath(path string) (*skillGroupStore, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read skill groups %s: %w; create this file with a groups object", path, err)
@@ -411,6 +415,11 @@ func requireSkillGroup(groups map[string][]string, name string) ([]string, error
 // third-party semantics), every other valid kind goes through
 // resolveGenericKind. Each produced item records OwnerGroups: [groupName].
 func resolveGroupItemsStore(cfg Config, store *skillGroupStore, name string) ([]LinkItem, error) {
+	home, _ := os.UserHomeDir()
+	return resolveGroupItemsStoreForHome(home, cfg, store, name)
+}
+
+func resolveGroupItemsStoreForHome(home string, cfg Config, store *skillGroupStore, name string) ([]LinkItem, error) {
 	kinds, err := store.requireGroup(name)
 	if err != nil {
 		return nil, err
@@ -421,7 +430,7 @@ func resolveGroupItemsStore(cfg Config, store *skillGroupStore, name string) ([]
 			var xs []LinkItem
 			var err error
 			if kind == "skills" {
-				xs, err = resolveSkillsWithForeign(cfg.SourceRoot, cfg.TargetRoot, selector, cfg.ForeignSkills)
+				xs, err = resolveSkillsWithForeignForHome(home, cfg.SourceRoot, cfg.TargetRoot, selector, cfg.ForeignSkills)
 				if err != nil {
 					return nil, fmt.Errorf("group %q, Skill %q: %w", name, selector, err)
 				}
@@ -462,21 +471,42 @@ func resolveGroupItems(cfg Config, groups map[string][]string, name string) ([]L
 }
 
 func resolveConfiguredLinks(cfg Config) ([]LinkItem, error) {
-	var store *skillGroupStore
-	if len(cfg.SkillGroups) > 0 {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return resolveConfiguredLinksForContext(AppContext{HomeDir: home}, cfg)
+}
+
+func resolveConfiguredLinksForContext(ctx AppContext, cfg Config) ([]LinkItem, error) {
+	home := strings.TrimSpace(ctx.HomeDir)
+	if home == "" {
 		var err error
-		store, err = readSkillGroupStore()
+		home, err = os.UserHomeDir()
 		if err != nil {
 			return nil, err
 		}
 	}
-	return resolveLinksWithGroupsStore(cfg, store)
+	var store *skillGroupStore
+	if len(cfg.SkillGroups) > 0 {
+		var err error
+		store, err = readSkillGroupStoreFromPath(filepath.Join(home, configDirName, skillGroupsFileName))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return resolveLinksWithGroupsStoreForHome(home, cfg, store)
 }
 
 // resolveLinksWithGroupsStore resolves the configured links plus every
 // referenced skill group across all of its kinds (multi-kind store form).
 func resolveLinksWithGroupsStore(cfg Config, store *skillGroupStore) ([]LinkItem, error) {
-	items, err := resolveLinkSpec(cfg)
+	home, _ := os.UserHomeDir()
+	return resolveLinksWithGroupsStoreForHome(home, cfg, store)
+}
+
+func resolveLinksWithGroupsStoreForHome(home string, cfg Config, store *skillGroupStore) ([]LinkItem, error) {
+	items, err := resolveLinkSpecForHome(home, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +514,7 @@ func resolveLinksWithGroupsStore(cfg Config, store *skillGroupStore) ([]LinkItem
 		return dedupeItems(items)
 	}
 	for _, name := range cfg.SkillGroups {
-		xs, err := resolveGroupItemsStore(cfg, store, name)
+		xs, err := resolveGroupItemsStoreForHome(home, cfg, store, name)
 		if err != nil {
 			return nil, err
 		}
@@ -1636,15 +1666,11 @@ func cmdSync(args []string) error {
 	return withStateLock(skillGroupsStateLockFileName, run)
 }
 
-func syncProject(root string, gitOverride *bool, dryRun bool) (err error) {
-	cwd, err := os.Getwd()
+func syncProject(root string, gitOverride *bool, dryRun bool) error {
+	ctx, err := newAppContextForProject(root)
 	if err != nil {
 		return err
 	}
-	if err := os.Chdir(root); err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, os.Chdir(cwd)) }()
 	args := []string{"--prune"}
 	if gitOverride != nil {
 		if *gitOverride {
@@ -1656,7 +1682,7 @@ func syncProject(root string, gitOverride *bool, dryRun bool) (err error) {
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
-	return cmdApply(args)
+	return cmdApplyWithContext(ctx, args)
 }
 
 func linkTargetSet(items []LinkItem) map[string]struct{} {

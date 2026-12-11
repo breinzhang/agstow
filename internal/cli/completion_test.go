@@ -1138,3 +1138,123 @@ func TestCompletionScriptsMatchRealFlagSets(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionP3RemoteAndUpdateSubcommands(t *testing.T) {
+	shells := map[string][]string{
+		"bash":       {"pin", "unpin", "--discover", "--ref", "remote-skills", "__agstow_repos"},
+		"zsh":        {"pin:", "unpin:", "--discover[", "--ref[update git ref]", "remote-skills", "__agstow_repos"},
+		"fish":       {"list ls add remove rm pin unpin", "-l discover", "__fish_seen_subcommand_from pin", "__fish_seen_subcommand_from unpin", "__fish_seen_subcommand_from remote-skills", "__agstow_repos"},
+		"powershell": {"'pin','unpin'", "'--discover'", "$sub -eq 'pin'", "$sub -eq 'unpin'", "$sub -eq 'remote-skills'", "agstow-list repos"},
+	}
+
+	scripts := make(map[string]string, len(shells))
+	for shell, tokens := range shells {
+		out, err := captureStdout(t, func() error { return cmdCompletion([]string{shell}) })
+		if err != nil {
+			t.Fatalf("completion %s failed: %v", shell, err)
+		}
+		scripts[shell] = out
+		for _, tok := range tokens {
+			if !strings.Contains(out, tok) {
+				t.Fatalf("%s completion missing P3 token %q", shell, tok)
+			}
+		}
+	}
+
+	// Verify fish function/end pairing stays balanced.
+	fishLines := strings.Split(scripts["fish"], "\n")
+	fnCount, endCount := 0, 0
+	for _, line := range fishLines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "function ") {
+			fnCount++
+		} else if trimmed == "end" {
+			endCount++
+		}
+	}
+	if fnCount == 0 || fnCount != endCount {
+		t.Fatalf("fish function/end mismatch: function=%d end=%d", fnCount, endCount)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Verify zsh syntax when zsh is available.
+	if zshPath, err := exec.LookPath("zsh"); err == nil {
+		zshFile := filepath.Join(t.TempDir(), "comp.zsh")
+		writeFileContent(t, zshFile, scripts["zsh"])
+		if out, err := exec.Command(zshPath, "-n", zshFile).CombinedOutput(); err != nil {
+			t.Fatalf("zsh -n failed: %v\n%s", err, out)
+		}
+	}
+
+	// Drive bash under `set -u` to verify live dynamic repo completion for P3 commands.
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		return
+	}
+	bin := completionTestBinary(t)
+	bashFile := filepath.Join(t.TempDir(), "comp.bash")
+	writeFileContent(t, bashFile, scripts["bash"])
+
+	home := t.TempDir()
+	setTestHome(t, home)
+	mkdirTestDir(t, filepath.Join(home, ".agstow"))
+	writeTestConfig(t, filepath.Join(home, ".agstow", configFileName), Config{
+		SourceRoot: filepath.Join(t.TempDir(), "src"),
+		ForeignSkills: []ForeignSkillRepository{
+			{Repo: "acme", Repository: "https://example.com/acme.git"},
+			{Repo: "beta", Repository: "https://example.com/beta.git"},
+		},
+	})
+
+	probe := filepath.Join(t.TempDir(), "p3_probe.bash")
+	writeFileContent(t, probe, "set -u\nsource "+strconv.Quote(bashFile)+"\nCOMP_WORDS=(\"$@\")\nCOMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 ))\nCOMPREPLY=()\n_agstow\nif [ ${#COMPREPLY[@]} -gt 0 ]; then printf '%s\\n' \"${COMPREPLY[@]}\"; fi\n")
+
+	run := func(words ...string) string {
+		t.Helper()
+		cmd := exec.Command(bashPath, append([]string{probe}, words...)...)
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash set -u probe %v failed: %v\n%s", words, err, out)
+		}
+		return string(out)
+	}
+
+	if got := run("agstow", "remote", ""); !strings.Contains(got, "pin") || !strings.Contains(got, "unpin") {
+		t.Fatalf("expected pin/unpin in remote subcommands, got:\n%s", got)
+	}
+	if got := run("agstow", "remote", "add", ""); !strings.Contains(got, "--discover") {
+		t.Fatalf("expected --discover in remote add flags, got:\n%s", got)
+	}
+	if got := run("agstow", "remote", "pin", ""); !strings.Contains(got, "acme") || !strings.Contains(got, "beta") {
+		t.Fatalf("expected repos in remote pin, got:\n%s", got)
+	}
+	if got := strings.TrimSpace(run("agstow", "remote", "pin", "acme", "")); got != "" {
+		t.Fatalf("expected empty completion at 4th word of remote pin, got %q", got)
+	}
+	if got := run("agstow", "remote", "pin"); !strings.Contains(got, "pin") || strings.Contains(got, "acme") {
+		t.Fatalf("expected subcommand completion for `agstow remote pin` without trailing space, got:\n%s", got)
+	}
+	if got := run("agstow", "remote", "unpin", ""); !strings.Contains(got, "acme") || !strings.Contains(got, "--ref") {
+		t.Fatalf("expected repos and --ref in remote unpin, got:\n%s", got)
+	}
+	if got := strings.TrimSpace(run("agstow", "remote", "unpin", "acme", "--ref", "")); got != "" {
+		t.Fatalf("expected empty completion after unpin --ref, got %q", got)
+	}
+	if got := run("agstow", "update", ""); !strings.Contains(got, "remote-skills") {
+		t.Fatalf("expected remote-skills for update, got:\n%s", got)
+	}
+	if got := run("agstow", "update", "remote-skills", ""); !strings.Contains(got, "acme") || !strings.Contains(got, "beta") {
+		t.Fatalf("expected dynamic repos for update remote-skills, got:\n%s", got)
+	}
+
+	// PowerShell remote branch must guard subcommand args with $inSubArgs so
+	// `agstow remote pin<TAB>` without trailing space does not fall into arg completion.
+	ps := powershellCompletionScript()
+	if !strings.Contains(ps, "$inSubArgs = ($elems.Count -ge 4 -or ($elems.Count -eq 3 -and $wordToComplete -eq ''))") {
+		t.Fatal("PowerShell remote completion missing $inSubArgs guard")
+	}
+}

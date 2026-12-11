@@ -22,7 +22,7 @@
 - **Zero external dependencies**: Built strictly with the Go 1.22+ standard library.
 - **Clean project repositories**: All per-project configuration and per-target lock files live under `~/.agstow/projects/<project-sha256>/`, never cluttering your Git repos.
 - **Multi-kind asset linking**: Link `skills`, `agents`, `commands`, or any custom top-level kind directory into `.claude` (default), any `--target` directory (e.g., `.agents`), or several **agent targets at once** via `--agent claude,agents`, with isolated lock tracking per target root and per-target declarations in project state v2.
-- **Remote Git skills**: Pull curated skills from third-party Git repositories via shallow `git clone --depth 1` (requires `git` on `PATH`) into `~/.agstow/skills/third-party/<repo>/` and manage them with `agstow remote`.
+- **Remote Git skills**: Pull curated skills from third-party Git repositories via shallow `git clone --depth 1` (requires `git` on `PATH`) into `~/.agstow/skills/third-party/<repo>/`, auto-discover `SKILL.md` directories with `remote add --discover`, pin/unpin exact commits or tags with `remote pin`/`unpin`, and selectively sync one or more repos with `update remote-skills [repo...]` plus readable diff summaries and affected-group sync hints.
 - **Functional skill groups → asset bundles**: Organize skills plus rules, agents, and commands into reusable groups (`~/.agstow/skill-groups.json`), subscribe projects with `agstow import`, unsubscribe cleanly with `agstow unimport`, and propagate updates across all subscribed projects (and every configured target) with `agstow sync`.
 - **Optional `.git/info/exclude` hosting**: With `gitExclude` enabled, agstow keeps managed links hidden from `git status` by atomically maintaining a marker block in the repository's `info/exclude` — including shared common dirs across `git worktree`s — while leaving all other ignore rules untouched.
 - **Asset catalog**: `agstow catalog` (alias `browse`) gives a read-only inventory of every mountable asset across the source library, synced third-party skills, and pending remote repositories, with fuzzy search and JSON output.
@@ -59,6 +59,23 @@ my-agent-library/
 
 ## Install
 
+### Prebuilt Binaries (GitHub Releases)
+
+Download the prebuilt archive (`tar.gz` on macOS/Linux, `zip` on Windows) for `amd64` or `arm64` from [GitHub Releases](https://github.com/breinzhang/agstow/releases), verify against `checksums.txt`, and place `agstow` on your `PATH`.
+
+### Homebrew (macOS / Linux)
+
+```sh
+brew install breinzhang/tap/agstow
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add breinzhang https://github.com/breinzhang/scoop-bucket
+scoop install agstow
+```
+
 ### Using `go install` (Go 1.22+)
 
 ```sh
@@ -71,6 +88,14 @@ go install github.com/breinzhang/agstow@latest
 git clone https://github.com/breinzhang/agstow.git
 cd agstow
 go build -o agstow .
+```
+
+You can also inject build metadata at link time (used by GoReleaser for release builds):
+
+```sh
+go build -ldflags "-X github.com/breinzhang/agstow/internal/cli.Version=v1.0.0 -X github.com/breinzhang/agstow/internal/cli.Commit=$(git rev-parse --short HEAD) -X github.com/breinzhang/agstow/internal/cli.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o agstow .
+agstow version
+# agstow v1.0.0 (commit: <sha>, built: <utc-timestamp>)
 ```
 
 Place the compiled `agstow` binary somewhere on your `PATH`.
@@ -115,20 +140,32 @@ Place the compiled `agstow` binary somewhere on your `PATH`.
 | `agstow projects [--json]` | List every registered project (sorted by project root) with target roots, subscribed groups, managed link counts, and health summary. |
 | `agstow projects prune [--dry-run] [--json]` | Remove zombie project state directories (project root deleted from disk, or fully empty records). Suspicious/corrupt directories are always kept. | 
 | `agstow projects forget [<path>] [--dry-run] [--json]` | Unregister one project by removing only its central state directory (defaults to the current directory; never touches project files or links). |
-| `agstow remote list \| ls` | List configured remote Git skill repositories and their sync/cache status. |
-| `agstow remote add <alias> [<git-url>] [--ref <ref>] --path <p>... [--name <n>] [--sync]` | Add a remote skill repository or append skill paths to an existing alias; pass `--sync` to fetch immediately. |
+| `agstow remote list \| ls` | List configured remote Git skill repositories, `pin=<pin>` status, and sync/cache status. |
+| `agstow remote add <alias> [<git-url>] [--ref <ref>] (--path <p>... [--name <n>] \| --discover) [--sync]` | Add a remote skill repository or append skill paths to an existing alias; pass `--discover` to auto-scan `SKILL.md` directories (mutually exclusive with `--path`/`--name`), and `--sync` to fetch immediately. |
+| `agstow remote pin <alias> [<commit-or-tag>]` | Pin a remote repository to an explicit commit SHA/tag, or to its currently synced lock commit when omitted (preserves `ref` for later `unpin`). |
+| `agstow remote unpin <alias> [--ref <ref>]` | Clear a remote repository's `pin` (and optionally update its tracking `ref`). |
 | `agstow remote remove \| rm <alias> [--path <p>]` | Remove an entire remote repository or a single configured skill path. |
-| `agstow update remote-skills` | Synchronize all configured remote Git skills into `~/.agstow/skills/third-party/` (requires `git`). |
+| `agstow update remote-skills [repo-alias...]` | Synchronize all configured remote Git skills—or only the named repository alias(es), preserving other cached repos—into `~/.agstow/skills/third-party/` with `UNCHANGED`/`UPDATED`/`ADDED`/`REMOVED` diff summaries and affected-group hints (requires `git`). |
 | `agstow group list \| ls` | List all functional groups with per-kind member counts. |
 | `agstow group show <group>` | Display selectors of every kind in `<group>` and all registered projects subscribed to it. |
 | `agstow group add [--no-validate] [--kind <k>] <group> <item...>` | Create a group or append deduplicated items of one kind (`--kind` defaults to `skills`; other kinds validate against the library unless `--no-validate` is set). |
 | `agstow group remove \| rm [--kind <k>] <group> <selector...>` | Remove selectors of one kind (default `skills`) from an existing group. |
 | `agstow group delete \| del <group>` | Delete a group (refuses if any registered project still subscribes to it). |
 | `agstow import [flags] <group>` | Subscribe the current project to `<group>` and link all its assets (every kind) into the selected target(s). |
-| `agstow unimport [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--dry-run] <group>` | Unsubscribe the current project from `<group>` and prune group-owned links (all kinds) no longer needed by other groups or explicit links. |
-| `agstow sync [--dry-run] [--git-exclude|--no-git-exclude] <group>` | Reconcile links across all registered projects subscribed to `<group>`. |
-| `agstow doctor [--all-projects] [--fix] [--json] [--git-exclude|--no-git-exclude] [--config <path>]` | One-shot health diagnostics (global config, remote cache, project links, orphan state). Errors make the process exit non-zero after printing the full report. `--fix` only applies safe non-destructive repairs; user-modified (`changed`) targets are never overwritten. `--git-exclude`/`--no-git-exclude` take top precedence over project/global config during `--fix`. |
+| `agstow unimport [--target .claude \| --agent <name>...] [--git-exclude\|--no-git-exclude] [--dry-run] <group>` | Unsubscribe the current project from `<group>` and prune group-owned links (all kinds) no longer needed by other groups or explicit links. |
+| `agstow sync [--dry-run] [--git-exclude\|--no-git-exclude] <group>` | Reconcile links across all registered projects subscribed to `<group>`. |
+| `agstow doctor [--all-projects] [--fix] [--json] [--git-exclude\|--no-git-exclude] [--config <path>]` | One-shot health diagnostics (global config, remote cache, project links, orphan state). Errors make the process exit non-zero after printing the full report. `--fix` only applies safe non-destructive repairs; user-modified (`changed`) targets are never overwritten. `--git-exclude`/`--no-git-exclude` take top precedence over project/global config during `--fix`. |
 | `agstow completion <bash\|zsh\|fish\|powershell>` | Print a ready-to-source shell completion script covering all commands, flags, and dynamic group/repo/kind suggestions. |
+| `agstow version \| --version \| -v` | Print version and build metadata (`agstow <Version> (commit: <Commit>, built: <BuildDate>)`). |
+| `agstow help \| --help \| -h` | Print command usage summary. |
+
+### Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Command succeeded cleanly (for `doctor`, zero `ERROR` checks; `WARN`-only reports still exit `0`). |
+| `1` | Invalid arguments/flags, safety preflight rejection, Git/filesystem error, or `doctor` reported one or more `ERROR` checks (after printing the full report). |
+| `2` | Invoked with no arguments (prints usage summary and exits `2`). |
 
 Common flags supported across linking commands (`link`, `unlink`, `apply`, `status`, `import`):
 - `--src <dir>`: Override the asset library root.
@@ -281,29 +318,43 @@ agstow completion fish > ~/.config/fish/completions/agstow.fish
 agstow completion powershell | Out-String | Invoke-Expression
 ```
 
-The scripts cover every command and common flag, and suggest group names (`group`/`import`/`unimport`/`sync`), remote aliases (`remote remove`), and asset kinds dynamically via the hidden read-only `agstow __complete` helper, which is fast, writes nothing, and stays silent when `~/.agstow/` is not initialized.
+The scripts cover every command and common flag (including `--agent`, `--git-exclude`/`--no-git-exclude`, `group add/remove --kind`, `remote add --discover`, `remote pin`, and `remote unpin --ref`), and suggest group names (`group`/`import`/`unimport`/`sync`), remote aliases (`remote remove`/`pin`/`unpin`, `update remote-skills`), and asset kinds dynamically via the hidden read-only `agstow __complete` helper, which is fast, writes nothing, and stays silent when `~/.agstow/` is not initialized.
 
 ## Remote Skills
 
-Manage third-party Git skill repositories directly from the CLI (backed by `~/.agstow/agstow.json`). Syncing uses shallow `git clone --depth 1` and requires `git` on `PATH`. Embedded credentials in repository URLs are rejected—use SSH keys or a Git credential helper instead.
+Manage third-party Git skill repositories directly from the CLI (backed by `~/.agstow/agstow.json`). Syncing uses shallow `git clone --depth 1` and requires `git` on `PATH`. Embedded credentials, query strings, fragments, and leading `-` flags in repository URLs are rejected—use SSH keys or a Git credential helper instead.
 
 ```sh
-# Add a remote repository with one or more skill paths (supports --ref and quoted wildcards like --path "skills/*")
+# Add a remote repository with explicit skill paths (supports --ref and quoted wildcards like --path "skills/*")
 agstow remote add acme https://github.com/example/skills.git --ref main --path skills/lint --path skills/test
+
+# Or auto-discover all SKILL.md directories safely (skips .git and symlinks; writes nothing if none found)
+agstow remote add acme https://github.com/example/skills.git --discover --sync
 
 # Append another skill to an existing alias with a custom name and sync immediately
 agstow remote add acme --path packs/release --name release-helper --sync
 
-# List configured remote repositories and sync/cache status
+# Pin a repository to its currently synced commit SHA, or to a specific commit/tag
+agstow remote pin acme
+agstow remote pin acme v1.2.0
+
+# Unpin a repository to resume tracking its configured ref (or switch --ref)
+agstow remote unpin acme
+agstow remote unpin acme --ref main
+
+# List configured remote repositories, pin state, and sync/cache status
 agstow remote list
 
-# Synchronize all configured remote repositories at any time
+# Synchronize all remote repositories, or selectively update one or more aliases
 agstow update remote-skills
+agstow update remote-skills acme
 
 # Remove a single path or an entire repository alias
 agstow remote remove acme --path skills/test
 agstow remote remove acme
 ```
+
+`agstow update remote-skills` prints a per-repository diff summary (`UNCHANGED`, `UPDATED <old-sha> -> <new-sha>`, `ADDED third-party/<repo>/<skill>`, `REMOVED third-party/<repo>/<skill>`). When any changed remote skill is referenced by groups in `~/.agstow/skill-groups.json`, it lists the affected groups and suggests running `agstow sync <group>`.
 
 Synced remote skills are exposed under the `third-party/<repo-alias>/<skill-name>` namespace and can be linked or added to groups just like local skills:
 
@@ -319,7 +370,7 @@ Remote Git sync supports `http`, `https`, `socks5`, and `socks5h` proxies config
 agstow init --src /path/to/my-agent-library --proxy socks5://127.0.0.1:1080
 ```
 
-Proxy environment variables are passed **only** to `git` subprocesses during `agstow update remote-skills` and `agstow remote add ... --sync`, and are read exclusively from global `~/.agstow/agstow.json`.
+Proxy environment variables are passed **only** to `git` subprocesses during `agstow update remote-skills`, `agstow remote add ... --discover`, and `agstow remote add ... --sync`, and are read exclusively from global `~/.agstow/agstow.json`.
 
 ## Functional Skill Groups → Asset Bundles
 

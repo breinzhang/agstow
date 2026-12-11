@@ -39,6 +39,7 @@ type ForeignSkillRepository struct {
 	Repo       string         `json:"repo"`
 	Repository string         `json:"repository"`
 	Ref        string         `json:"ref,omitempty"`
+	Pin        string         `json:"pin,omitempty"`
 	Skills     []ForeignSkill `json:"skills"`
 }
 
@@ -58,7 +59,9 @@ type RemoteWildcardSelectorLock struct {
 	Repo       string `json:"repo"`
 	Repository string `json:"repository"`
 	Ref        string `json:"ref,omitempty"`
+	Pin        string `json:"pin,omitempty"`
 	Path       string `json:"path"`
+	Commit     string `json:"commit,omitempty"`
 }
 
 type RemoteSkillLockEntry struct {
@@ -66,6 +69,7 @@ type RemoteSkillLockEntry struct {
 	Name           string `json:"name"`
 	Repository     string `json:"repository"`
 	Ref            string `json:"ref,omitempty"`
+	Pin            string `json:"pin,omitempty"`
 	Path           string `json:"path"`
 	ConfiguredPath string `json:"configuredPath,omitempty"`
 	Commit         string `json:"commit"`
@@ -78,13 +82,21 @@ type expandedForeignSkill struct {
 }
 
 func cmdUpdate(args []string) error {
-	if len(args) != 1 || args[0] != "remote-skills" {
-		return fmt.Errorf("usage: %s update remote-skills", appName)
+	if len(args) == 0 || args[0] != "remote-skills" {
+		return fmt.Errorf("usage: %s update remote-skills [repo-alias...]", appName)
 	}
-	return cmdUpdateRemoteSkills()
+	return cmdUpdateRemoteSkillsForRepos(args[1:])
 }
 
 func cmdUpdateRemoteSkills() error {
+	return cmdUpdateRemoteSkillsForRepos(nil)
+}
+
+func cmdUpdateRemoteSkillsForRepos(repoAliases []string) error {
+	aliases, err := parseUpdateRepoAliases(repoAliases)
+	if err != nil {
+		return err
+	}
 	env, err := proxyCommandEnv()
 	if err != nil {
 		return err
@@ -104,12 +116,78 @@ func cmdUpdateRemoteSkills() error {
 	if err != nil {
 		return err
 	}
-	return updateRemoteSkillsWithEnv(home, cfg.ForeignSkills, env)
+	return updateRemoteSkillsFilteredWithEnv(home, cfg.ForeignSkills, aliases, env)
+}
+
+func parseUpdateRepoAliases(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if item == "" || strings.TrimSpace(item) != item {
+			return nil, fmt.Errorf("invalid repo alias %q: must not be empty or contain surrounding whitespace", item)
+		}
+		if strings.HasPrefix(item, "-") {
+			return nil, fmt.Errorf("invalid repo alias %q: must not start with '-'", item)
+		}
+		if !validPathSegment(item) {
+			return nil, fmt.Errorf("invalid repo alias %q", item)
+		}
+		if _, dup := seen[item]; dup {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func resolveTargetRemoteRepos(repositories []ForeignSkillRepository, aliases []string) ([]ForeignSkillRepository, map[string]struct{}, error) {
+	if len(aliases) == 0 {
+		return repositories, nil, nil
+	}
+	byRepo := make(map[string]ForeignSkillRepository, len(repositories))
+	configured := make([]string, 0, len(repositories))
+	for _, r := range repositories {
+		byRepo[r.Repo] = r
+		configured = append(configured, r.Repo)
+	}
+	sort.Strings(configured)
+
+	var unknown []string
+	targetSet := make(map[string]struct{}, len(aliases))
+	for _, alias := range aliases {
+		if _, ok := byRepo[alias]; !ok {
+			unknown = append(unknown, alias)
+			continue
+		}
+		targetSet[alias] = struct{}{}
+	}
+	if len(unknown) > 0 {
+		available := "(none)"
+		if len(configured) > 0 {
+			available = strings.Join(configured, ", ")
+		}
+		return nil, nil, fmt.Errorf("unknown remote repo alias(es): %s; configured repositories: %s", strings.Join(unknown, ", "), available)
+	}
+
+	selected := make([]ForeignSkillRepository, 0, len(targetSet))
+	added := make(map[string]struct{}, len(targetSet))
+	for _, alias := range aliases {
+		if _, dup := added[alias]; dup {
+			continue
+		}
+		added[alias] = struct{}{}
+		selected = append(selected, byRepo[alias])
+	}
+	return selected, targetSet, nil
 }
 
 func cmdRemote(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: %s remote <list|add|remove> ...", appName)
+		return fmt.Errorf("usage: %s remote <list|add|remove|pin|unpin> ...", appName)
 	}
 	switch args[0] {
 	case "list", "ls":
@@ -118,8 +196,12 @@ func cmdRemote(args []string) error {
 		return cmdRemoteAdd(args[1:])
 	case "remove", "rm":
 		return cmdRemoteRemove(args[1:])
+	case "pin":
+		return cmdRemotePin(args[1:])
+	case "unpin":
+		return cmdRemoteUnpin(args[1:])
 	default:
-		return fmt.Errorf("unknown remote subcommand %q; usage: %s remote <list|add|remove> ...", args[0], appName)
+		return fmt.Errorf("unknown remote subcommand %q; usage: %s remote <list|add|remove|pin|unpin> ...", args[0], appName)
 	}
 }
 
@@ -161,14 +243,18 @@ func cmdRemoteList(args []string) error {
 		if strings.TrimSpace(refText) == "" {
 			refText = "(default)"
 		}
+		pinPart := ""
+		if strings.TrimSpace(repo.Pin) != "" {
+			pinPart = "  pin=" + strings.TrimSpace(repo.Pin)
+		}
 		if lockErr != nil {
-			fmt.Printf("%s  %s  ref=%s  status=invalid-lock (needs-resync)\n", repo.Repo, sanitizeRepositoryURL(repo.Repository), refText)
+			fmt.Printf("%s  %s  ref=%s%s  status=invalid-lock (needs-resync)\n", repo.Repo, sanitizeRepositoryURL(repo.Repository), refText, pinPart)
 		} else {
 			syncedCount, staleCount, status := remoteRepoSyncSummary(home, repo, lock)
 			if staleCount > 0 {
-				fmt.Printf("%s  %s  ref=%s  status=%s (%d synced, %d stale)\n", repo.Repo, sanitizeRepositoryURL(repo.Repository), refText, status, syncedCount, staleCount)
+				fmt.Printf("%s  %s  ref=%s%s  status=%s (%d synced, %d stale)\n", repo.Repo, sanitizeRepositoryURL(repo.Repository), refText, pinPart, status, syncedCount, staleCount)
 			} else {
-				fmt.Printf("%s  %s  ref=%s  status=%s (%d synced)\n", repo.Repo, sanitizeRepositoryURL(repo.Repository), refText, status, syncedCount)
+				fmt.Printf("%s  %s  ref=%s%s  status=%s (%d synced)\n", repo.Repo, sanitizeRepositoryURL(repo.Repository), refText, pinPart, status, syncedCount)
 			}
 		}
 		for _, skill := range repo.Skills {
@@ -211,12 +297,13 @@ func remoteRepoSyncSummary(home string, repo ForeignSkillRepository, lock Remote
 		if wildcard {
 			selector := normalizedForeignSkillPath(skill.Path, true)
 			configuredWildcards[selector] = struct{}{}
-			if !currentWildcardSelector(lock.WildcardSelectors, repo, selector) {
+			if !currentWildcardSelectorInLock(lock, repo, selector) {
 				missingLock = true
 				continue
 			}
 			for _, entry := range lock.Entries {
-				if entry.Repo != repo.Repo || entry.Repository != repo.Repository || entry.Ref != repo.Ref {
+				if entry.Repo != repo.Repo || entry.Repository != repo.Repository ||
+					entry.Ref != repo.Ref || !remoteLockPinMatches(entry.Pin, entry.Commit, repo.Pin) {
 					continue
 				}
 				if entry.ConfiguredPath != selector || !validWildcardLockEntry(entry, selector) {
@@ -271,7 +358,7 @@ func remoteRepoSyncSummary(home string, repo ForeignSkillRepository, lock Remote
 		if ws.Repo != repo.Repo {
 			continue
 		}
-		if ws.Repository != repo.Repository || ws.Ref != repo.Ref {
+		if ws.Repository != repo.Repository || ws.Ref != repo.Ref || !currentWildcardSelectorInLock(lock, repo, ws.Path) {
 			staleWildcards = true
 			continue
 		}
@@ -315,6 +402,7 @@ func cmdRemoteAdd(args []string) error {
 	var paths stringSliceFlag
 	fs.Var(&paths, "path", "skill path or wildcard (e.g. skills/review or skills/*); repeatable")
 	nameFlag := fs.String("name", "", "optional local skill name override (single non-wildcard --path only)")
+	discoverFlag := fs.Bool("discover", false, "automatically scan the repository for SKILL.md directories")
 	syncFlag := fs.Bool("sync", false, "synchronize remote skills immediately after saving")
 	if err := fs.Parse(reordered); err != nil {
 		return err
@@ -332,15 +420,38 @@ func cmdRemoteAdd(args []string) error {
 
 	rest := fs.Args()
 	if len(rest) < 1 || len(rest) > 2 {
-		return fmt.Errorf("usage: %s remote add <repo-alias> [<git-url>] [--ref <ref>] --path <path> [--path <path>...] [--name <name>] [--sync]", appName)
+		return fmt.Errorf("usage: %s remote add <repo-alias> [<git-url>] [--ref <ref>] (--path <path> [--path <path>...] [--name <name>] | --discover) [--sync]", appName)
 	}
 	repoAlias := strings.TrimSpace(rest[0])
+	if !validPathSegment(repoAlias) || strings.HasPrefix(repoAlias, "-") {
+		return fmt.Errorf("invalid remote repo alias %q", repoAlias)
+	}
 	gitURL := ""
 	if len(rest) == 2 {
 		gitURL = strings.TrimSpace(rest[1])
+		if err := validateRepositoryURL(gitURL); err != nil {
+			return err
+		}
 	}
-	if len(paths.values) == 0 {
-		return errors.New("at least one --path is required")
+	refVal := strings.TrimSpace(*refFlag)
+	if refProvided {
+		if refVal != *refFlag {
+			return errors.New("--ref must not have surrounding whitespace")
+		}
+		if refVal != "" {
+			if err := validateGitRefValue(refVal, "--ref"); err != nil {
+				return err
+			}
+		}
+	}
+	if *discoverFlag && len(paths.values) > 0 {
+		return errors.New("--discover cannot be used together with --path")
+	}
+	if *discoverFlag && nameProvided {
+		return errors.New("--name cannot be used with --discover")
+	}
+	if !*discoverFlag && len(paths.values) == 0 {
+		return errors.New("at least one --path is required (or pass --discover to scan the repository)")
 	}
 	nameVal := strings.TrimSpace(*nameFlag)
 	if nameProvided && len(paths.values) > 1 {
@@ -350,41 +461,92 @@ func cmdRemoteAdd(args []string) error {
 		return errors.New("--name must not be empty")
 	}
 
-	newSkills := make([]ForeignSkill, 0, len(paths.values))
-	for _, raw := range paths.values {
-		rawPath := strings.TrimSpace(raw)
-		if rawPath == "" {
-			return errors.New("--path must not be empty")
+	var newSkills []ForeignSkill
+	if *discoverFlag {
+		// Pre-check global config and resolve repository/ref BEFORE cloning so
+		// invalid arguments fail fast with zero network activity.
+		configPath, err := globalConfigPath()
+		if err != nil {
+			return err
 		}
-		_, wildcard := foreignSkillWildcardParent(rawPath)
-		if wildcard {
-			if nameProvided {
-				return fmt.Errorf("--name cannot be used with wildcard path %q", rawPath)
+		preCfg, ok, err := readConfigIfExists(configPath)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("global config not found: %s; run `%s init --src <path>` first", configPath, appName)
+		}
+		discoverURL := gitURL
+		discoverRef := refVal
+		discoverPin := ""
+		for _, r := range preCfg.ForeignSkills {
+			if r.Repo == repoAlias {
+				if gitURL != "" && gitURL != r.Repository {
+					return fmt.Errorf("remote repo %q already exists with repository %q (refusing to overwrite with %q)", repoAlias, sanitizeRepositoryURL(r.Repository), sanitizeRepositoryURL(gitURL))
+				}
+				if refProvided && refVal != r.Ref {
+					return fmt.Errorf("remote repo %q already exists with ref %q (refusing to overwrite with %q)", repoAlias, r.Ref, refVal)
+				}
+				discoverURL = r.Repository
+				discoverRef = r.Ref
+				discoverPin = r.Pin
+				break
+			}
+		}
+		if discoverURL == "" {
+			return fmt.Errorf("remote repo %q does not exist yet; <git-url> is required when adding a new repo", repoAlias)
+		}
+		if err := validateRepositoryURL(discoverURL); err != nil {
+			return err
+		}
+		discovered, err := discoverRemoteRepositorySkills(repoAlias, discoverURL, discoverRef, discoverPin)
+		if err != nil {
+			return err
+		}
+		newSkills = discovered
+	} else {
+		newSkills = make([]ForeignSkill, 0, len(paths.values))
+		for _, raw := range paths.values {
+			rawPath := strings.TrimSpace(raw)
+			if rawPath == "" {
+				return errors.New("--path must not be empty")
+			}
+			_, wildcard := foreignSkillWildcardParent(rawPath)
+			if wildcard {
+				if nameProvided {
+					return fmt.Errorf("--name cannot be used with wildcard path %q", rawPath)
+				}
+				newSkills = append(newSkills, ForeignSkill{
+					Path: normalizedForeignSkillPath(rawPath, true),
+				})
+				continue
+			}
+			if strings.Contains(rawPath, "*") {
+				// Pass through so validateForeignSkills produces the canonical wildcard error.
+				newSkills = append(newSkills, ForeignSkill{
+					Name: nameVal,
+					Path: rawPath,
+				})
+				continue
+			}
+			cleanPath := filepath.Clean(rawPath)
+			skillName := nameVal
+			if skillName == "" {
+				if cleanPath == "." {
+					skillName = repoAlias
+				} else {
+					skillName = filepath.Base(cleanPath)
+				}
 			}
 			newSkills = append(newSkills, ForeignSkill{
-				Path: normalizedForeignSkillPath(rawPath, true),
+				Name: skillName,
+				Path: normalizedForeignSkillPath(rawPath, false),
 			})
-			continue
 		}
-		if strings.Contains(rawPath, "*") {
-			// Pass through so validateForeignSkills produces the canonical wildcard error.
-			newSkills = append(newSkills, ForeignSkill{
-				Name: nameVal,
-				Path: rawPath,
-			})
-			continue
-		}
-		cleanPath := filepath.Clean(rawPath)
-		skillName := nameVal
-		if skillName == "" {
-			skillName = filepath.Base(cleanPath)
-		}
-		newSkills = append(newSkills, ForeignSkill{
-			Name: skillName,
-			Path: normalizedForeignSkillPath(rawPath, false),
-		})
 	}
 
+	addedCount := len(newSkills)
+	skippedByWildcard := 0
 	if err := withStateLock(globalConfigStateLockFileName, func() error {
 		configPath, err := globalConfigPath()
 		if err != nil {
@@ -417,10 +579,63 @@ func cmdRemoteAdd(args []string) error {
 			if gitURL != "" && gitURL != existing.Repository {
 				return fmt.Errorf("remote repo %q already exists with repository %q (refusing to overwrite with %q)", repoAlias, sanitizeRepositoryURL(existing.Repository), sanitizeRepositoryURL(gitURL))
 			}
-			if refProvided && strings.TrimSpace(*refFlag) != existing.Ref {
-				return fmt.Errorf("remote repo %q already exists with ref %q (refusing to overwrite with %q)", repoAlias, existing.Ref, strings.TrimSpace(*refFlag))
+			if refProvided && refVal != existing.Ref {
+				return fmt.Errorf("remote repo %q already exists with ref %q (refusing to overwrite with %q)", repoAlias, existing.Ref, refVal)
 			}
-			existing.Skills = append(existing.Skills, newSkills...)
+			if *discoverFlag {
+				existingPaths := make(map[string]struct{}, len(existing.Skills))
+				existingNames := make(map[string]struct{}, len(existing.Skills))
+				existingWildcardParents := make(map[string]struct{})
+				existingWildcardSelectors := make(map[string]struct{})
+				for _, s := range existing.Skills {
+					rawPath := strings.TrimSpace(s.Path)
+					if parent, wildcard := foreignSkillWildcardParent(rawPath); wildcard {
+						normParent := filepath.ToSlash(filepath.Clean(parent))
+						existingWildcardParents[portableNameKey(normParent)] = struct{}{}
+						existingWildcardSelectors[portableNameKey(normalizedForeignSkillPath(rawPath, true))] = struct{}{}
+						continue
+					}
+					if rawPath == "*" {
+						existingWildcardParents[portableNameKey(".")] = struct{}{}
+						existingWildcardSelectors[portableNameKey("./*")] = struct{}{}
+						continue
+					}
+					existingPaths[normalizedForeignSkillPath(rawPath, false)] = struct{}{}
+					if s.Name != "" {
+						existingNames[portableNameKey(s.Name)] = struct{}{}
+					}
+				}
+				toAppend := make([]ForeignSkill, 0, len(newSkills))
+				skippedByWildcard = 0
+				for _, s := range newSkills {
+					normPath := normalizedForeignSkillPath(s.Path, false)
+					if _, exists := existingPaths[normPath]; exists {
+						continue
+					}
+					if normPath != "." {
+						parentDir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(normPath)))
+						parentWildcard := normalizedForeignSkillPath(parentDir+"/*", true)
+						if _, covered := existingWildcardParents[portableNameKey(parentDir)]; covered {
+							skippedByWildcard++
+							continue
+						}
+						if _, covered := existingWildcardSelectors[portableNameKey(parentWildcard)]; covered {
+							skippedByWildcard++
+							continue
+						}
+					}
+					if s.Name != "" {
+						if _, exists := existingNames[portableNameKey(s.Name)]; exists {
+							continue
+						}
+					}
+					toAppend = append(toAppend, s)
+				}
+				addedCount = len(toAppend)
+				existing.Skills = append(existing.Skills, toAppend...)
+			} else {
+				existing.Skills = append(existing.Skills, newSkills...)
+			}
 		} else {
 			if gitURL == "" {
 				return fmt.Errorf("remote repo %q does not exist yet; <git-url> is required when adding a new repo", repoAlias)
@@ -428,7 +643,7 @@ func cmdRemoteAdd(args []string) error {
 			nextRepos = append(nextRepos, ForeignSkillRepository{
 				Repo:       repoAlias,
 				Repository: gitURL,
-				Ref:        strings.TrimSpace(*refFlag),
+				Ref:        refVal,
 				Skills:     newSkills,
 			})
 		}
@@ -441,11 +656,413 @@ func cmdRemoteAdd(args []string) error {
 	}); err != nil {
 		return err
 	}
-	fmt.Printf("saved remote repo %q (%d selector(s) added)\n", repoAlias, len(newSkills))
+	fmt.Printf("saved remote repo %q (%d selector(s) added)\n", repoAlias, addedCount)
+	if skippedByWildcard > 0 {
+		fmt.Printf("skipped %d discovered skill(s) already covered by existing wildcard selector(s)\n", skippedByWildcard)
+	}
 	if *syncFlag {
-		return cmdUpdateRemoteSkills()
+		return cmdUpdateRemoteSkillsForRepos([]string{repoAlias})
 	}
 	fmt.Printf("run `%s update remote-skills` to synchronize remote skills\n", appName)
+	return nil
+}
+
+func discoverRemoteRepositorySkills(repoAlias, gitURL, ref, pin string) ([]ForeignSkill, error) {
+	env, err := proxyCommandEnv()
+	if err != nil {
+		return nil, err
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		return nil, errors.New("git executable not found")
+	}
+	tmpDir, err := os.MkdirTemp("", "agstow-discover-*")
+	if err != nil {
+		return nil, fmt.Errorf("create discover temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cloneDir := filepath.Join(tmpDir, "repo")
+	discoverRepo := ForeignSkillRepository{
+		Repo:       repoAlias,
+		Repository: gitURL,
+		Ref:        ref,
+		Pin:        pin,
+	}
+	if err := shallowClone(gitPath, discoverRepo, cloneDir, env); err != nil {
+		return nil, err
+	}
+	paths, err := discoverSkillPathsInRepo(cloneDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("no SKILL.md found in repository %s", sanitizeRepositoryURL(gitURL))
+	}
+	return buildDiscoveredForeignSkills(repoAlias, paths)
+}
+
+// discoverSkillPathsInRepo safely scans cloneDir for directories containing a
+// regular (non-symlink) SKILL.md file, skipping .git and refusing to traverse
+// symbolic links or escape cloneDir. Returned paths are slash-normalized,
+// deduplicated, and sorted; the repository root itself is represented as ".".
+func discoverSkillPathsInRepo(cloneDir string) ([]string, error) {
+	canonRoot, err := filepath.EvalSymlinks(cloneDir)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	seen := map[string]struct{}{}
+
+	var walk func(relDir string) error
+	walk = func(relDir string) error {
+		absDir := cloneDir
+		if relDir != "" {
+			absDir = filepath.Join(cloneDir, relDir)
+		}
+		info, err := os.Lstat(absDir)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil
+		}
+		realDir, err := filepath.EvalSymlinks(absDir)
+		if err != nil || !pathWithin(canonRoot, realDir) {
+			return nil
+		}
+
+		skillFile := filepath.Join(absDir, "SKILL.md")
+		if sfInfo, err := os.Lstat(skillFile); err == nil {
+			if sfInfo.Mode()&os.ModeSymlink == 0 && sfInfo.Mode().IsRegular() {
+				selector := "."
+				if relDir != "" {
+					selector = filepath.ToSlash(filepath.Clean(relDir))
+				}
+				if _, ok := seen[selector]; !ok {
+					seen[selector] = struct{}{}
+					found = append(found, selector)
+				}
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+
+		entries, err := os.ReadDir(absDir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == ".git" {
+				continue
+			}
+			childRel := name
+			if relDir != "" {
+				childRel = filepath.Join(relDir, name)
+			}
+			childAbs := filepath.Join(cloneDir, childRel)
+			childInfo, err := os.Lstat(childAbs)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return err
+			}
+			if childInfo.Mode()&os.ModeSymlink != 0 || !childInfo.IsDir() {
+				continue
+			}
+			if err := walk(childRel); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := walk(""); err != nil {
+		return nil, err
+	}
+	sort.Strings(found)
+	return found, nil
+}
+
+func buildDiscoveredForeignSkills(repoAlias string, paths []string) ([]ForeignSkill, error) {
+	baseCounts := map[string]int{}
+	for _, p := range paths {
+		base := repoAlias
+		if p != "." {
+			base = filepath.Base(filepath.FromSlash(p))
+		}
+		baseCounts[portableNameKey(base)]++
+	}
+	usedNames := map[string]struct{}{}
+	skills := make([]ForeignSkill, 0, len(paths))
+	for _, p := range paths {
+		name := repoAlias
+		if p != "." {
+			base := filepath.Base(filepath.FromSlash(p))
+			if baseCounts[portableNameKey(base)] > 1 {
+				// Disambiguate duplicate basenames across different subdirectories.
+				name = strings.ReplaceAll(p, "/", "-")
+			} else {
+				name = base
+			}
+		}
+		if !validPathSegment(name) {
+			return nil, fmt.Errorf("discovered skill path %q yields non-portable skill name %q", p, name)
+		}
+		key := portableNameKey(name)
+		if _, exists := usedNames[key]; exists {
+			return nil, fmt.Errorf("discovered skills have conflicting portable skill name %q (path %q)", name, p)
+		}
+		usedNames[key] = struct{}{}
+		skills = append(skills, ForeignSkill{
+			Name: name,
+			Path: p,
+		})
+	}
+	return skills, nil
+}
+
+func cmdRemotePin(args []string) error {
+	fs := flag.NewFlagSet("remote pin", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) < 1 || len(rest) > 2 {
+		return fmt.Errorf("usage: %s remote pin <repo-alias> [<commit-or-tag>]", appName)
+	}
+	repoAlias := strings.TrimSpace(rest[0])
+	if !validPathSegment(repoAlias) || strings.HasPrefix(repoAlias, "-") {
+		return fmt.Errorf("invalid remote repo alias %q", repoAlias)
+	}
+
+	explicitPin := ""
+	if len(rest) == 2 {
+		explicitPin = rest[1]
+		if err := validateGitRefValue(explicitPin, "pin"); err != nil {
+			return err
+		}
+	}
+
+	var pinnedVal string
+	var lockCommit string
+	if err := withStateLock(globalConfigStateLockFileName, func() error {
+		configPath, err := globalConfigPath()
+		if err != nil {
+			return err
+		}
+		cfg, ok, err := readConfigIfExists(configPath)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("global config not found: %s; run `%s init --src <path>` first", configPath, appName)
+		}
+		idx := -1
+		configured := make([]string, 0, len(cfg.ForeignSkills))
+		for i, r := range cfg.ForeignSkills {
+			configured = append(configured, r.Repo)
+			if r.Repo == repoAlias {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			sort.Strings(configured)
+			available := "(none)"
+			if len(configured) > 0 {
+				available = strings.Join(configured, ", ")
+			}
+			return fmt.Errorf("remote repo %q not found; configured repositories: %s", repoAlias, available)
+		}
+
+		targetRepo := cfg.ForeignSkills[idx]
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		lockPath := filepath.Join(home, configDirName, remoteSkillsLockFileName)
+		lock, lockErr := readRemoteSkillsLock(lockPath)
+		if lockErr == nil {
+			lockErr = validateRemoteSkillsLock(lock)
+		}
+		lockDrifted := false
+		lockInconsistent := false
+		if lockErr == nil {
+			recordCommit := func(c string) {
+				c = strings.TrimSpace(c)
+				if c == "" {
+					return
+				}
+				if lockCommit == "" {
+					lockCommit = c
+				} else if lockCommit != c {
+					lockInconsistent = true
+				}
+			}
+			for _, entry := range lock.Entries {
+				if entry.Repo != targetRepo.Repo {
+					continue
+				}
+				if entry.Repository != targetRepo.Repository || entry.Ref != targetRepo.Ref ||
+					!remoteLockPinMatches(entry.Pin, entry.Commit, targetRepo.Pin) {
+					lockDrifted = true
+					continue
+				}
+				recordCommit(entry.Commit)
+			}
+			for _, ws := range lock.WildcardSelectors {
+				if ws.Repo != targetRepo.Repo {
+					continue
+				}
+				if ws.Repository != targetRepo.Repository || ws.Ref != targetRepo.Ref ||
+					!remoteLockPinMatches(ws.Pin, ws.Commit, targetRepo.Pin) {
+					lockDrifted = true
+					continue
+				}
+				recordCommit(ws.Commit)
+			}
+			if lockDrifted || lockInconsistent {
+				lockCommit = ""
+			}
+		}
+
+		if explicitPin != "" {
+			pinnedVal = explicitPin
+		} else {
+			if lockErr != nil {
+				return fmt.Errorf("cannot auto-pin %q because remote skills lock is invalid (%v); run `%s update remote-skills %s` or pass an explicit <commit-or-tag>", repoAlias, lockErr, appName, repoAlias)
+			}
+			if lockDrifted {
+				return fmt.Errorf("remote repo %q lock does not match current repository/ref/pin; run `%s update remote-skills %s` first or pass an explicit <commit-or-tag>", repoAlias, appName, repoAlias)
+			}
+			if lockInconsistent {
+				return fmt.Errorf("remote repo %q has inconsistent commits in %s; run `%s update remote-skills %s` or pass an explicit <commit-or-tag>", repoAlias, remoteSkillsLockFileName, appName, repoAlias)
+			}
+			if lockCommit == "" {
+				return fmt.Errorf("remote repo %q has not been synchronized yet; run `%s update remote-skills %s` first or pass an explicit <commit-or-tag>", repoAlias, appName, repoAlias)
+			}
+			if err := validateGitRefValue(lockCommit, "pin"); err != nil {
+				return fmt.Errorf("invalid commit %q in remote skills lock for %q: %w", lockCommit, repoAlias, err)
+			}
+			pinnedVal = lockCommit
+		}
+
+		nextRepos := make([]ForeignSkillRepository, len(cfg.ForeignSkills))
+		for i, r := range cfg.ForeignSkills {
+			r.Skills = append([]ForeignSkill(nil), r.Skills...)
+			if i == idx {
+				r.Pin = pinnedVal
+			}
+			nextRepos[i] = r
+		}
+		if err := validateForeignSkills(nextRepos); err != nil {
+			return err
+		}
+		cfg.ForeignSkills = nextRepos
+		return writeGlobalConfigFile(configPath, cfg)
+	}); err != nil {
+		return err
+	}
+
+	fmt.Printf("pinned remote repo %q to %s\n", repoAlias, pinnedVal)
+	if lockCommit == "" || lockCommit != pinnedVal {
+		fmt.Printf("run `%s update remote-skills %s` to synchronize\n", appName, repoAlias)
+	}
+	return nil
+}
+
+func cmdRemoteUnpin(args []string) error {
+	reordered, err := reorderFlags(args, map[string]bool{
+		"ref": true,
+	})
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("remote unpin", flag.ContinueOnError)
+	refFlag := fs.String("ref", "", "optional git branch or tag to restore/update when unpinning")
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	refProvided := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ref" {
+			refProvided = true
+		}
+	})
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: %s remote unpin <repo-alias> [--ref <ref>]", appName)
+	}
+	repoAlias := strings.TrimSpace(fs.Arg(0))
+	if !validPathSegment(repoAlias) || strings.HasPrefix(repoAlias, "-") {
+		return fmt.Errorf("invalid remote repo alias %q", repoAlias)
+	}
+	if refProvided {
+		if err := validateGitRefValue(*refFlag, "--ref"); err != nil {
+			return err
+		}
+	}
+
+	var restoredRef string
+	if err := withStateLock(globalConfigStateLockFileName, func() error {
+		configPath, err := globalConfigPath()
+		if err != nil {
+			return err
+		}
+		cfg, ok, err := readConfigIfExists(configPath)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("global config not found: %s; run `%s init --src <path>` first", configPath, appName)
+		}
+		idx := -1
+		configured := make([]string, 0, len(cfg.ForeignSkills))
+		for i, r := range cfg.ForeignSkills {
+			configured = append(configured, r.Repo)
+			if r.Repo == repoAlias {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			sort.Strings(configured)
+			available := "(none)"
+			if len(configured) > 0 {
+				available = strings.Join(configured, ", ")
+			}
+			return fmt.Errorf("remote repo %q not found; configured repositories: %s", repoAlias, available)
+		}
+
+		nextRepos := make([]ForeignSkillRepository, len(cfg.ForeignSkills))
+		for i, r := range cfg.ForeignSkills {
+			r.Skills = append([]ForeignSkill(nil), r.Skills...)
+			if i == idx {
+				r.Pin = ""
+				if refProvided {
+					r.Ref = *refFlag
+				}
+				restoredRef = r.Ref
+			}
+			nextRepos[i] = r
+		}
+		if err := validateForeignSkills(nextRepos); err != nil {
+			return err
+		}
+		cfg.ForeignSkills = nextRepos
+		return writeGlobalConfigFile(configPath, cfg)
+	}); err != nil {
+		return err
+	}
+
+	if refProvided {
+		fmt.Printf("unpinned remote repo %q (ref=%s)\n", repoAlias, restoredRef)
+	} else if restoredRef != "" {
+		fmt.Printf("unpinned remote repo %q (restored ref=%s)\n", repoAlias, restoredRef)
+	} else {
+		fmt.Printf("unpinned remote repo %q\n", repoAlias)
+	}
+	fmt.Printf("run `%s update remote-skills %s` to synchronize\n", appName, repoAlias)
 	return nil
 }
 
@@ -556,11 +1173,23 @@ func updateRemoteSkills(home string, repositories []ForeignSkillRepository) erro
 }
 
 func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepository, cmdEnv []string) error {
+	return updateRemoteSkillsFilteredWithEnv(home, repositories, nil, cmdEnv)
+}
+
+func updateRemoteSkillsFilteredWithEnv(home string, repositories []ForeignSkillRepository, filterAliases []string, cmdEnv []string) error {
 	if err := validateForeignSkills(repositories); err != nil {
 		return err
 	}
+	aliases, err := parseUpdateRepoAliases(filterAliases)
+	if err != nil {
+		return err
+	}
+	selectedRepos, targetRepoSet, err := resolveTargetRemoteRepos(repositories, aliases)
+	if err != nil {
+		return err
+	}
 	gitPath, err := exec.LookPath("git")
-	if err != nil && len(repositories) > 0 {
+	if err != nil && len(selectedRepos) > 0 {
 		return errors.New("git executable not found")
 	}
 
@@ -586,7 +1215,7 @@ func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepositor
 	managed := remoteSkillEntrySet(oldLock.Entries)
 	managedPortable := remoteSkillCollisionEntries(oldLock.Entries)
 	managedAliases := map[string]struct{}{}
-	wildcardSelectors := configuredRemoteWildcardSelectors(repositories)
+
 	if err := rejectSymlinkAncestors(stateDir, root); err != nil {
 		return err
 	}
@@ -617,9 +1246,11 @@ func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepositor
 		return err
 	}
 
-	var entries []RemoteSkillLockEntry
+	entries := make([]RemoteSkillLockEntry, 0)
+	updatedEntries := make([]RemoteSkillLockEntry, 0)
+	repoCommits := make(map[string]string, len(selectedRepos))
 	desired := map[string]struct{}{}
-	for i, repository := range repositories {
+	for i, repository := range selectedRepos {
 		cloneDir := filepath.Join(workDir, fmt.Sprintf("repo-%d", i))
 		if err := shallowClone(gitPath, repository, cloneDir, cmdEnv); err != nil {
 			return err
@@ -628,6 +1259,7 @@ func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepositor
 		if err != nil {
 			return fmt.Errorf("resolve commit for repo %q: %w", repository.Repo, err)
 		}
+		repoCommits[repository.Repo] = commit
 		skills, err := expandForeignSkills(cloneDir, repository)
 		if err != nil {
 			return fmt.Errorf("repo %q: %w", repository.Repo, err)
@@ -665,15 +1297,25 @@ func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepositor
 			if err := copySkillDirectory(source, stagedTarget); err != nil {
 				return fmt.Errorf("stage repo %q skill %q: %w", repository.Repo, skill.Name, err)
 			}
-			entries = append(entries, RemoteSkillLockEntry{
+			lockEntry := RemoteSkillLockEntry{
 				Repo: repository.Repo, Name: skill.Name, Repository: repository.Repository,
-				Ref: repository.Ref, Path: filepath.ToSlash(filepath.Clean(skill.Path)),
+				Ref: repository.Ref, Pin: repository.Pin, Path: filepath.ToSlash(filepath.Clean(skill.Path)),
 				ConfiguredPath: skill.ConfiguredPath, Commit: commit, Target: target,
-			})
+			}
+			entries = append(entries, lockEntry)
+			updatedEntries = append(updatedEntries, lockEntry)
 		}
 	}
 
+	var removedEntries []RemoteSkillLockEntry
 	for _, entry := range oldLock.Entries {
+		if targetRepoSet != nil {
+			if _, updating := targetRepoSet[entry.Repo]; !updating {
+				// Preserve untouched repositories verbatim in lock and cache.
+				entries = append(entries, entry)
+				continue
+			}
+		}
 		oldKey := remoteSkillOwnershipKey(entry.Repo, entry.Name)
 		if _, ok := desired[oldKey]; ok {
 			continue
@@ -689,6 +1331,20 @@ func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepositor
 			return fmt.Errorf("stage removal of %s/%s: %w", entry.Repo, entry.Name, err)
 		}
 		removeEmptyParents(snapshot, filepath.Join(snapshot, entry.Repo))
+		removedEntries = append(removedEntries, entry)
+	}
+
+	var wildcardSelectors []RemoteWildcardSelectorLock
+	if targetRepoSet == nil {
+		wildcardSelectors = configuredRemoteWildcardSelectorsWithCommits(repositories, repoCommits)
+	} else {
+		for _, ws := range oldLock.WildcardSelectors {
+			if _, updating := targetRepoSet[ws.Repo]; !updating {
+				wildcardSelectors = append(wildcardSelectors, ws)
+			}
+		}
+		wildcardSelectors = append(wildcardSelectors, configuredRemoteWildcardSelectorsWithCommits(selectedRepos, repoCommits)...)
+		sortRemoteWildcardSelectors(wildcardSelectors)
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -710,20 +1366,222 @@ func updateRemoteSkillsWithEnv(home string, repositories []ForeignSkillRepositor
 		return err
 	}
 
-	for _, entry := range entries {
-		fmt.Printf("UPDATED remote skill %s/%s\n", entry.Repo, entry.Name)
-	}
-	for _, entry := range oldLock.Entries {
-		oldKey := remoteSkillOwnershipKey(entry.Repo, entry.Name)
-		if _, ok := desired[oldKey]; ok {
-			continue
-		}
-		if _, ok := managedAliases[oldKey]; ok {
-			continue
-		}
-		fmt.Printf("REMOVED remote skill %s/%s\n", entry.Repo, entry.Name)
-	}
+	printRemoteSkillsUpdateSummary(home, selectedRepos, oldLock, updatedEntries, removedEntries, managedAliases, repoCommits)
 	return nil
+}
+
+type remoteSkillChangeRef struct {
+	Repo string
+	Name string
+}
+
+func shortCommitSHA(sha string) string {
+	sha = strings.TrimSpace(sha)
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+func printRemoteSkillsUpdateSummary(
+	home string,
+	selectedRepos []ForeignSkillRepository,
+	oldLock RemoteSkillsLock,
+	updatedEntries []RemoteSkillLockEntry,
+	removedEntries []RemoteSkillLockEntry,
+	managedAliases map[string]struct{},
+	repoCommits map[string]string,
+) {
+	oldByRepo := map[string]map[string]RemoteSkillLockEntry{}
+	for _, entry := range oldLock.Entries {
+		if _, ok := oldByRepo[entry.Repo]; !ok {
+			oldByRepo[entry.Repo] = map[string]RemoteSkillLockEntry{}
+		}
+		oldByRepo[entry.Repo][entry.Name] = entry
+	}
+	oldWildcardsByRepo := map[string][]RemoteWildcardSelectorLock{}
+	for _, ws := range oldLock.WildcardSelectors {
+		oldWildcardsByRepo[ws.Repo] = append(oldWildcardsByRepo[ws.Repo], ws)
+	}
+	newByRepo := map[string]map[string]RemoteSkillLockEntry{}
+	for _, entry := range updatedEntries {
+		if _, ok := newByRepo[entry.Repo]; !ok {
+			newByRepo[entry.Repo] = map[string]RemoteSkillLockEntry{}
+		}
+		newByRepo[entry.Repo][entry.Name] = entry
+	}
+
+	changedRepos := map[string]struct{}{}
+	var changedSkills []remoteSkillChangeRef
+	selectedRepoSet := make(map[string]struct{}, len(selectedRepos))
+
+	for _, repo := range selectedRepos {
+		selectedRepoSet[repo.Repo] = struct{}{}
+		oldMap := oldByRepo[repo.Repo]
+		oldWildcards := oldWildcardsByRepo[repo.Repo]
+		newMap := newByRepo[repo.Repo]
+
+		var added []string
+		var removed []string
+		var oldCommit string
+		commitChanged := false
+
+		for name, newEntry := range newMap {
+			oldEntry, existed := oldMap[name]
+			if !existed {
+				added = append(added, name)
+				continue
+			}
+			if oldCommit == "" && oldEntry.Commit != "" {
+				oldCommit = oldEntry.Commit
+			}
+			if oldEntry.Commit != newEntry.Commit {
+				commitChanged = true
+			}
+		}
+		for name, oldEntry := range oldMap {
+			if oldCommit == "" && oldEntry.Commit != "" {
+				oldCommit = oldEntry.Commit
+			}
+			if _, stillPresent := newMap[name]; stillPresent {
+				continue
+			}
+			if _, aliased := managedAliases[remoteSkillOwnershipKey(repo.Repo, name)]; aliased {
+				continue
+			}
+			removed = append(removed, name)
+		}
+		if oldCommit == "" {
+			for _, ws := range oldWildcards {
+				if strings.TrimSpace(ws.Commit) != "" {
+					oldCommit = strings.TrimSpace(ws.Commit)
+					break
+				}
+			}
+		}
+		sort.Strings(added)
+		sort.Strings(removed)
+
+		newCommit := repoCommits[repo.Repo]
+		if oldCommit != "" && newCommit != "" && oldCommit != newCommit {
+			commitChanged = true
+		}
+
+		sanitizedURL := sanitizeRepositoryURL(repo.Repository)
+		hadOldState := len(oldMap) > 0 || len(oldWildcards) > 0
+		if hadOldState && len(added) == 0 && len(removed) == 0 && !commitChanged {
+			fmt.Printf("UNCHANGED %s (%s, %s)\n", repo.Repo, sanitizedURL, shortCommitSHA(newCommit))
+			continue
+		}
+
+		if commitChanged {
+			fmt.Printf("UPDATED %s (%s): %s -> %s\n", repo.Repo, sanitizedURL, shortCommitSHA(oldCommit), shortCommitSHA(newCommit))
+			changedRepos[repo.Repo] = struct{}{}
+			for name := range newMap {
+				changedSkills = append(changedSkills, remoteSkillChangeRef{Repo: repo.Repo, Name: name})
+			}
+		}
+		for _, name := range added {
+			fmt.Printf("ADDED third-party/%s/%s\n", repo.Repo, name)
+			changedRepos[repo.Repo] = struct{}{}
+			changedSkills = append(changedSkills, remoteSkillChangeRef{Repo: repo.Repo, Name: name})
+		}
+		for _, name := range removed {
+			fmt.Printf("REMOVED third-party/%s/%s\n", repo.Repo, name)
+			changedRepos[repo.Repo] = struct{}{}
+			changedSkills = append(changedSkills, remoteSkillChangeRef{Repo: repo.Repo, Name: name})
+		}
+	}
+
+	// Report skills removed from repositories deleted from config entirely.
+	sort.Slice(removedEntries, func(i, j int) bool {
+		if removedEntries[i].Repo != removedEntries[j].Repo {
+			return removedEntries[i].Repo < removedEntries[j].Repo
+		}
+		return removedEntries[i].Name < removedEntries[j].Name
+	})
+	for _, entry := range removedEntries {
+		if _, handled := selectedRepoSet[entry.Repo]; handled {
+			continue
+		}
+		fmt.Printf("REMOVED third-party/%s/%s\n", entry.Repo, entry.Name)
+		changedRepos[entry.Repo] = struct{}{}
+		changedSkills = append(changedSkills, remoteSkillChangeRef{Repo: entry.Repo, Name: entry.Name})
+	}
+
+	if len(changedRepos) == 0 && len(changedSkills) == 0 {
+		return
+	}
+	affected := affectedSkillGroupsForRemoteChanges(home, changedRepos, changedSkills)
+	if len(affected) == 0 {
+		return
+	}
+	fmt.Printf("affected groups: %s\n", strings.Join(affected, ", "))
+	if len(affected) == 1 {
+		fmt.Printf("hint: run `%s sync %s` to propagate updates to subscribed projects\n", appName, affected[0])
+	} else {
+		fmt.Printf("hint: run `%s sync <group>` (e.g. `%s sync %s`) to propagate updates to subscribed projects\n", appName, appName, affected[0])
+	}
+}
+
+func affectedSkillGroupsForRemoteChanges(home string, changedRepos map[string]struct{}, changedSkills []remoteSkillChangeRef) []string {
+	groupsPath := filepath.Join(home, configDirName, skillGroupsFileName)
+	if _, err := os.Stat(groupsPath); err != nil {
+		return nil
+	}
+	store, err := readSkillGroupStoreFromPath(groupsPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not inspect %s for affected groups: %v\n", skillGroupsFileName, err)
+		return nil
+	}
+
+	changedExact := make(map[string]struct{}, len(changedSkills))
+	changedSkillNames := make(map[string]struct{}, len(changedSkills))
+	for _, ref := range changedSkills {
+		changedExact["third-party/"+ref.Repo+"/"+ref.Name] = struct{}{}
+		changedSkillNames[ref.Name] = struct{}{}
+	}
+
+	var affected []string
+	for groupName, kinds := range store.groups {
+		selectors := kinds.get("skills")
+		if groupReferencesRemoteChanges(selectors, changedRepos, changedExact, changedSkillNames) {
+			affected = append(affected, groupName)
+		}
+	}
+	sort.Strings(affected)
+	return affected
+}
+
+func groupReferencesRemoteChanges(selectors []string, changedRepos map[string]struct{}, changedExact map[string]struct{}, changedSkillNames map[string]struct{}) bool {
+	for _, raw := range selectors {
+		sel := strings.Trim(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+		if sel == "" {
+			continue
+		}
+		if isAllArg(sel) || sel == "third-party" || sel == "third-party/*" {
+			return true
+		}
+		if _, ok := changedExact[sel]; ok {
+			return true
+		}
+		if strings.HasPrefix(sel, "third-party/") {
+			rest := strings.TrimPrefix(sel, "third-party/")
+			parts := strings.Split(rest, "/")
+			if len(parts) == 1 || (len(parts) == 2 && parts[1] == "*") {
+				if _, ok := changedRepos[parts[0]]; ok {
+					return true
+				}
+			}
+			continue
+		}
+		if !strings.Contains(sel, "/") {
+			if _, ok := changedSkillNames[sel]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func acquireRemoteSkillsUpdateLock(stateDir string) (*remoteSkillsUpdateLock, error) {
@@ -781,6 +1639,16 @@ func validateForeignSkills(repositories []ForeignSkillRepository) error {
 		}
 		if err := validateRepositoryURL(repository.Repository); err != nil {
 			return fmt.Errorf("foreignSkills repo %q: %w", repository.Repo, err)
+		}
+		if repository.Ref != "" {
+			if err := validateGitRefValue(repository.Ref, "ref"); err != nil {
+				return fmt.Errorf("foreignSkills repo %q: %w", repository.Repo, err)
+			}
+		}
+		if repository.Pin != "" {
+			if err := validateGitRefValue(repository.Pin, "pin"); err != nil {
+				return fmt.Errorf("foreignSkills repo %q: %w", repository.Repo, err)
+			}
 		}
 		if len(repository.Skills) == 0 {
 			return fmt.Errorf("foreignSkills repo %q has no skills", repository.Repo)
@@ -845,19 +1713,26 @@ func normalizedForeignSkillPath(configuredPath string, wildcard bool) string {
 	return filepath.ToSlash(filepath.Clean(configuredPath))
 }
 
-func configuredRemoteWildcardSelectors(repositories []ForeignSkillRepository) []RemoteWildcardSelectorLock {
+func configuredRemoteWildcardSelectorsWithCommits(repositories []ForeignSkillRepository, repoCommits map[string]string) []RemoteWildcardSelectorLock {
 	var selectors []RemoteWildcardSelectorLock
 	for _, repository := range repositories {
+		commit := strings.TrimSpace(repoCommits[repository.Repo])
 		for _, skill := range repository.Skills {
 			if _, wildcard := foreignSkillWildcardParent(strings.TrimSpace(skill.Path)); !wildcard {
 				continue
 			}
 			selectors = append(selectors, RemoteWildcardSelectorLock{
 				Repo: repository.Repo, Repository: repository.Repository, Ref: repository.Ref,
-				Path: normalizedForeignSkillPath(skill.Path, true),
+				Pin: repository.Pin, Path: normalizedForeignSkillPath(skill.Path, true),
+				Commit: commit,
 			})
 		}
 	}
+	sortRemoteWildcardSelectors(selectors)
+	return selectors
+}
+
+func sortRemoteWildcardSelectors(selectors []RemoteWildcardSelectorLock) {
 	sort.Slice(selectors, func(i, j int) bool {
 		leftRepo, rightRepo := portableNameKey(selectors[i].Repo), portableNameKey(selectors[j].Repo)
 		if leftRepo != rightRepo {
@@ -872,7 +1747,33 @@ func configuredRemoteWildcardSelectors(repositories []ForeignSkillRepository) []
 		}
 		return selectors[i].Path < selectors[j].Path
 	})
-	return selectors
+}
+
+func validateGitRefValue(value, fieldName string) error {
+	if value == "" || strings.TrimSpace(value) != value {
+		return fmt.Errorf("%s must not be empty or have surrounding whitespace", fieldName)
+	}
+	if strings.HasPrefix(value, "-") {
+		return fmt.Errorf("%s must not start with '-'", fieldName)
+	}
+	if strings.HasPrefix(value, "+") {
+		return fmt.Errorf("%s must not start with '+'", fieldName)
+	}
+	if strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") {
+		return fmt.Errorf("invalid %s %q", fieldName, value)
+	}
+	if strings.HasSuffix(value, ".lock") || strings.Contains(value, ".lock/") {
+		return fmt.Errorf("invalid %s %q", fieldName, value)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("%s must not contain whitespace or control characters", fieldName)
+		}
+	}
+	if strings.ContainsAny(value, ":~^?*\\[") || strings.Contains(value, "..") || strings.Contains(value, "@{") || strings.Contains(value, "//") {
+		return fmt.Errorf("invalid %s %q", fieldName, value)
+	}
+	return nil
 }
 
 func expandForeignSkills(cloneRoot string, repository ForeignSkillRepository) ([]expandedForeignSkill, error) {
@@ -1009,6 +1910,9 @@ func isDiagnosticLogPrefix(host string) bool {
 func validateRepositoryURL(rawURL string) error {
 	if strings.TrimSpace(rawURL) != rawURL || rawURL == "" {
 		return errors.New("repository URL must not be empty or have surrounding whitespace")
+	}
+	if strings.HasPrefix(rawURL, "-") {
+		return errors.New("repository URL must not start with '-'")
 	}
 	if strings.ContainsFunc(rawURL, func(r rune) bool {
 		return r < 0x20 || r == 0x7f
@@ -1246,20 +2150,72 @@ func sanitizeOutputCredentials(text string) string {
 }
 
 func shallowClone(gitPath string, repository ForeignSkillRepository, target string, cmdEnv []string) error {
+	env := cmdEnv
+	if len(env) == 0 {
+		env = os.Environ()
+	}
+	pin := strings.TrimSpace(repository.Pin)
+	if pin != "" {
+		if err := validateGitRefValue(pin, "pin"); err != nil {
+			return fmt.Errorf("repo %q: %w", repository.Repo, err)
+		}
+		return checkoutPinnedRepository(gitPath, repository, pin, target, env)
+	}
 	args := []string{"clone", "--depth", "1"}
 	if strings.TrimSpace(repository.Ref) != "" {
-		args = append(args, "--branch", repository.Ref, "--single-branch")
+		if err := validateGitRefValue(strings.TrimSpace(repository.Ref), "ref"); err != nil {
+			return fmt.Errorf("repo %q: %w", repository.Repo, err)
+		}
+		args = append(args, "--branch", strings.TrimSpace(repository.Ref), "--single-branch")
 	}
 	args = append(args, "--", repository.Repository, target)
 	cmd := exec.Command(gitPath, args...)
-	if len(cmdEnv) > 0 {
-		cmd.Env = cmdEnv
-	} else {
-		cmd.Env = os.Environ()
-	}
+	cmd.Env = env
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("clone repo %q from %s: %w: %s", repository.Repo, sanitizeRepositoryURL(repository.Repository), err, sanitizeOutputCredentials(strings.TrimSpace(string(output))))
+	}
+	return nil
+}
+
+func checkoutPinnedRepository(gitPath string, repository ForeignSkillRepository, pin, target string, env []string) error {
+	sanitizedURL := sanitizeRepositoryURL(repository.Repository)
+	runGit := func(args ...string) (string, error) {
+		cmd := exec.Command(gitPath, args...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		return sanitizeOutputCredentials(strings.TrimSpace(string(out))), err
+	}
+
+	// Fast path: shallow fetch the pinned tag or commit SHA directly.
+	if err := os.MkdirAll(target, 0755); err != nil {
+		return err
+	}
+	fastOK := false
+	if _, err := runGit("-C", target, "init", "-q"); err == nil {
+		if _, err := runGit("-C", target, "remote", "add", "origin", "--", repository.Repository); err == nil {
+			if _, err := runGit("-C", target, "fetch", "--depth", "1", "origin", pin); err == nil {
+				if _, err := runGit("-C", target, "checkout", "--detach", "FETCH_HEAD", "--"); err == nil {
+					fastOK = true
+				}
+			}
+		}
+	}
+	if fastOK {
+		return nil
+	}
+
+	// Fallback: full clone (needed when remote/local git server does not
+	// advertise arbitrary or abbreviated commit SHAs for shallow fetch), then
+	// detach HEAD at the exact pinned commit/tag.
+	if err := os.RemoveAll(target); err != nil {
+		return err
+	}
+	if out, err := runGit("clone", "--", repository.Repository, target); err != nil {
+		return fmt.Errorf("clone repo %q from %s: %w: %s", repository.Repo, sanitizedURL, err, out)
+	}
+	if out, err := runGit("-C", target, "checkout", "--detach", pin, "--"); err != nil {
+		return fmt.Errorf("checkout pin %q in repo %q (%s): %w: %s", pin, repository.Repo, sanitizedURL, err, out)
 	}
 	return nil
 }

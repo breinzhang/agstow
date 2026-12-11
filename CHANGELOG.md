@@ -5,6 +5,32 @@ All notable changes to `agstow` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-11
+
+### Added
+- **Selective remote skill updates**: `agstow update remote-skills [repo-alias...]` now accepts one or more repository aliases to update only the specified repositories while preserving untouched repositories' entries in `remote-skills.lock.json` and their local caches under `~/.agstow/skills/third-party/`. Unknown or invalid aliases fail fast before any lock acquisition, disk write, or Git subprocess invocation, and duplicate aliases are deduplicated while preserving input order.
+- **Readable update diff summary & affected-group hints**: `agstow update remote-skills` compares pre- and post-sync lock state and outputs `UNCHANGED`, `UPDATED (<old-sha> -> <new-sha>)`, `ADDED third-party/<repo>/<skill>`, and `REMOVED third-party/<repo>/<skill>`. Whenever changed remote skills are referenced by groups in `~/.agstow/skill-groups.json`, it lists the affected groups and suggests running `agstow sync <group>`.
+- **Remote repository version pinning (`remote pin` / `remote unpin`)**:
+  - `ForeignSkillRepository` adds optional `"pin"` (preserving `"ref"` for seamless restoration on `unpin`).
+  - `agstow remote pin <repo-alias> [<commit-or-tag>]` pins a repository to an explicit commit SHA or tag (validated against whitespace, control characters, and `-`-prefixed Git option injection), or automatically to the repository's currently synced `Commit` SHA in `remote-skills.lock.json`.
+  - `agstow remote unpin <repo-alias> [--ref <ref>]` clears `pin` and optionally updates `ref`.
+  - Remote synchronization honors `pin` via shallow `git fetch --depth 1 origin <pin>` + detached checkout with safe full-clone detached-checkout fallback for commit SHAs on servers/repos without shallow SHA fetch, while keeping strict proxy scoping and URL redaction. `agstow remote list` displays `pin=<pin>`.
+- **Automatic `SKILL.md` path discovery (`remote add --discover`)**: `agstow remote add <repo-alias> <git-url> --discover [--ref <ref>] [--sync]` shallow-clones into a temporary directory (always cleaned up via `defer os.RemoveAll`), safely scans for regular `SKILL.md` files (skipping `.git/` and rejecting symlinked directories or files via `os.Lstat`), handles root-level `SKILL.md` as `"."` and disambiguates duplicate basenames, and aborts with zero config writes if no `SKILL.md` is found. Mutually exclusive with `--path`/`--name`.
+- **Link-time build metadata injection & GoReleaser v2 multi-channel release pipeline**:
+  - `Version`, `Commit`, and `BuildDate` package variables in `internal/cli/app.go` injectable via `-ldflags`, printed by `agstow version` / `--version` as `agstow <Version> (commit: <Commit>, built: <BuildDate>)`.
+  - Added `.goreleaser.yaml` (GoReleaser v2, `CGO_ENABLED=0`, 6 targets across `darwin`/`linux`/`windows` × `amd64`/`arm64`, `tar.gz`/`zip` archives, SHA-256 `checksums.txt`, Homebrew Tap `breinzhang/homebrew-tap`, and Scoop Bucket `breinzhang/scoop-bucket`).
+  - Added `.github/workflows/release.yml` triggered on `v*` tags with `gofmt`/`go vet`/`go test -race` verification gate prior to `goreleaser/goreleaser-action@v6`.
+  - Extended `.github/workflows/ci.yml` with a cross-platform `go vet` & `go build` matrix covering `windows/amd64`, `windows/arm64`, `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, and `solaris/amd64`.
+- **Shell completion parity**: Updated bash, zsh, fish, and PowerShell completion scripts for `remote pin <repo-alias>`, `remote unpin <repo-alias> --ref`, `remote add --discover`, and dynamic remote-alias completion on `update remote-skills <repo-alias>`.
+
+### Changed
+- **Modular `internal/cli` architecture & zero process-global `os.Chdir`**: Split the monolithic `internal/cli/main.go` into six cohesive files (`app.go`, `config.go`, `resolver.go`, `linker.go`, `lock.go`, `cmd_link.go`), introduced explicit `AppContext` (`HomeDir`, `ProjectRoot`, `Stdout`, `Stderr`), and rewrote `syncProject` to execute against an explicit `projectRoot` with zero `os.Chdir` calls in non-test code.
+- **Documentation audit**: Updated `README.md` and `README.zh-CN.md` with complete v1.0.0 command references, exit codes, version injection, multi-channel installation instructions (GitHub Releases, Homebrew, Scoop, `go install`, source), and P3 remote skill workflows.
+
+### Fixed
+- Removed redundant second `expandVars` call on already-expanded `targetRoot` in `resolveOverlayTargetConfig` and removed a redundant branch in `configReachableWithinTarget`.
+- Rejected leading `-` in remote repository URLs alongside credential, query, and fragment checks to prevent Git option injection.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

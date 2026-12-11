@@ -876,7 +876,11 @@ func assertRemoteWildcardSelectors(t *testing.T, lock RemoteSkillsLock, want []R
 		t.Fatalf("wildcard selectors = %#v, want %#v", lock.WildcardSelectors, want)
 	}
 	for i := range want {
-		if lock.WildcardSelectors[i] != want[i] {
+		got := lock.WildcardSelectors[i]
+		if want[i].Commit == "" {
+			got.Commit = ""
+		}
+		if got != want[i] {
 			t.Fatalf("wildcard selectors = %#v, want %#v", lock.WildcardSelectors, want)
 		}
 	}

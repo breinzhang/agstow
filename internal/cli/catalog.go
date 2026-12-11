@@ -378,14 +378,15 @@ func catalogRemoteRepoEntries(home string, repo ForeignSkillRepository, lock Rem
 		_, wildcard := foreignSkillWildcardParent(strings.TrimSpace(skill.Path))
 		if wildcard {
 			selector := normalizedForeignSkillPath(skill.Path, true)
-			if !currentWildcardSelector(lock.WildcardSelectors, repo, selector) {
+			if !currentWildcardSelectorInLock(lock, repo, selector) {
 				summary.missingSelectors = append(summary.missingSelectors, selector)
 				continue
 			}
 			matched := false
 			cacheMissing := false
 			for _, entry := range lock.Entries {
-				if entry.Repo != repo.Repo || entry.Repository != repo.Repository || entry.Ref != repo.Ref {
+				if entry.Repo != repo.Repo || entry.Repository != repo.Repository ||
+					entry.Ref != repo.Ref || !remoteLockPinMatches(entry.Pin, entry.Commit, repo.Pin) {
 					continue
 				}
 				if entry.ConfiguredPath != selector || !validWildcardLockEntry(entry, selector) {

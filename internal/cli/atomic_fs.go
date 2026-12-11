@@ -99,6 +99,14 @@ func withProjectStateLock(projectRoot string, fn func() error) error {
 	return withLockFile(filepath.Join(dir, projectStateLockFileName), fn)
 }
 
+func withProjectStateLockForHome(home, projectRoot string, fn func() error) error {
+	dir, err := projectStateDirForHome(home, projectRoot)
+	if err != nil {
+		return err
+	}
+	return withLockFile(filepath.Join(dir, projectStateLockFileName), fn)
+}
+
 func withLockFile(lockPath string, fn func() error) (retErr error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0755); err != nil {
 		return err

@@ -393,6 +393,17 @@ func viewTarget(view projectViewState, targetRoot string) *targetState {
 	return nil
 }
 
+// viewTargetForProject is the process-CWD-independent twin of viewTarget:
+// relative target roots are resolved against projectRoot rather than os.Getwd.
+func viewTargetForProject(view projectViewState, projectRoot, targetRoot string) *targetState {
+	for i := range view.Targets {
+		if sameTargetPathForProject(projectRoot, view.Targets[i].TargetRoot, targetRoot) {
+			return &view.Targets[i]
+		}
+	}
+	return nil
+}
+
 // viewTargetsSorted returns the target roots in stable sorted order without
 // mutating the view.
 func viewTargetsSorted(view projectViewState) []string {
@@ -454,6 +465,10 @@ func readGlobalDefaultTargets() (defaultTargets []string, targetRoot string, err
 	if err != nil {
 		return nil, "", err
 	}
+	return readGlobalDefaultTargetsAt(globalPath)
+}
+
+func readGlobalDefaultTargetsAt(globalPath string) (defaultTargets []string, targetRoot string, err error) {
 	cfg, ok, err := readConfigIfExists(globalPath)
 	if err != nil || !ok {
 		return nil, "", err
@@ -495,6 +510,10 @@ func globalGitExcludeEnabled() bool {
 	if err != nil {
 		return false
 	}
+	return globalGitExcludeEnabledAt(globalPath)
+}
+
+func globalGitExcludeEnabledAt(globalPath string) bool {
 	cfg, ok, err := readConfigIfExists(globalPath)
 	if err != nil || !ok || cfg.GitExclude == nil {
 		return false
@@ -596,6 +615,25 @@ func configForViewTarget(view projectViewState, targetRoot string) (Config, bool
 		}
 	}
 	return cfg, found
+}
+
+func configForViewTargetForProject(view projectViewState, projectRoot, targetRoot string) (Config, bool) {
+	cfg := Config{TargetRoot: filepath.Clean(targetRoot)}
+	if tr := filepath.Clean(targetRoot); tr == "." || tr == "" {
+		cfg.TargetRoot = defaultTargetRoot
+	}
+	t := viewTargetForProject(view, projectRoot, cfg.TargetRoot)
+	if t == nil {
+		return cfg, false
+	}
+	if t.SkillGroups != nil {
+		cfg.SkillGroups = append([]string{}, t.SkillGroups...)
+	}
+	cfg.Links = make(map[string][]string, len(t.Links))
+	for kind, sels := range t.Links {
+		cfg.Links[kind] = append([]string(nil), sels...)
+	}
+	return cfg, true
 }
 
 // writeManagedTargetState writes a target-scoped managed Config back into the

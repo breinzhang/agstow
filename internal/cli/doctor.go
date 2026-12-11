@@ -703,14 +703,16 @@ func doctorRemoteSelectorResolves(repositories []ForeignSkillRepository, trimmed
 			_, wildcard := foreignSkillWildcardParent(path)
 			sel := normalizedForeignSkillPath(path, wildcard)
 			if wildcard {
-				if !currentWildcardSelector(lock.WildcardSelectors, *configured, sel) {
+				if !currentWildcardSelectorInLock(lock, *configured, sel) {
 					continue
 				}
 				for _, entry := range lock.Entries {
 					if entry.Repo != configured.Repo || entry.ConfiguredPath != sel || !validWildcardLockEntry(entry, sel) {
 						continue
 					}
-					if entry.Repository == configured.Repository && entry.Ref == configured.Ref && cachedRemoteSkillExists(home, entry.Repo, entry.Name) {
+					if entry.Repository == configured.Repository && entry.Ref == configured.Ref &&
+						remoteLockPinMatches(entry.Pin, entry.Commit, configured.Pin) &&
+						cachedRemoteSkillExists(home, entry.Repo, entry.Name) {
 						return true
 					}
 				}
@@ -738,7 +740,7 @@ func doctorRemoteSelectorResolves(repositories []ForeignSkillRepository, trimmed
 		_, wildcard := foreignSkillWildcardParent(path)
 		if wildcard {
 			sel := normalizedForeignSkillPath(path, true)
-			if !currentWildcardSelector(lock.WildcardSelectors, *configured, sel) {
+			if !currentWildcardSelectorInLock(lock, *configured, sel) {
 				continue
 			}
 			for _, entry := range lock.Entries {
@@ -746,9 +748,10 @@ func doctorRemoteSelectorResolves(repositories []ForeignSkillRepository, trimmed
 					continue
 				}
 				// Consistency with the exact branch: the lock entry must also
-				// match the currently configured Repository and Ref, or a
+				// match the currently configured Repository, Ref, and Pin, or a
 				// stale entry from a previous checkout would count as resolved.
-				if entry.Repository != configured.Repository || entry.Ref != configured.Ref {
+				if entry.Repository != configured.Repository || entry.Ref != configured.Ref ||
+					!remoteLockPinMatches(entry.Pin, entry.Commit, configured.Pin) {
 					continue
 				}
 				if entry.Name == name && cachedRemoteSkillExists(home, entry.Repo, entry.Name) {

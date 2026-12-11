@@ -547,16 +547,20 @@ func parseGitExcludeFlags(include bool, exclude bool) (*bool, error) {
 // every process that wants to rewrite the shared info/exclude of repos
 // resolving to the same common dir (multiple worktrees, nested projects).
 func gitExcludeLockPath(commonDir string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return gitExcludeLockPathForHome(home, commonDir)
+}
+
+func gitExcludeLockPathForHome(home, commonDir string) (string, error) {
 	canonical, err := canonicalTargetRootPath(commonDir)
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(canonical))
 	fileName := fmt.Sprintf("git-exclude-%s.lock", hex.EncodeToString(sum[:]))
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
 	return filepath.Join(home, configDirName, fileName), nil
 }
 
@@ -565,7 +569,15 @@ func gitExcludeLockPath(commonDir string) (string, error) {
 // always acquired LAST — after the global skill-groups lock and the
 // per-project .state.lock — and released first.
 func withGitExcludeLock(commonDir string, fn func() error) error {
-	lockPath, err := gitExcludeLockPath(commonDir)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return withGitExcludeLockForHome(home, commonDir, fn)
+}
+
+func withGitExcludeLockForHome(home, commonDir string, fn func() error) error {
+	lockPath, err := gitExcludeLockPathForHome(home, commonDir)
 	if err != nil {
 		return err
 	}
@@ -583,7 +595,17 @@ func withGitExcludeLock(commonDir string, fn func() error) error {
 // with identical in-repo layout therefore share one block without erasing
 // each other's entries. Results are deduplicated and sorted.
 func collectCommonDirExcludePaths(commonDir, skipProjectRoot, currentProjectRoot string, currentTargets []string) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return collectCommonDirExcludePathsForHome(home, commonDir, skipProjectRoot, currentProjectRoot, currentTargets)
+}
+
+func collectCommonDirExcludePathsForHome(home, commonDir, skipProjectRoot, currentProjectRoot string, currentTargets []string) ([]string, error) {
 	lines := map[string]bool{}
+	globalPath := filepath.Join(home, configDirName, configFileName)
+	globalExcludeDefault := globalGitExcludeEnabledAt(globalPath)
 	addProject := func(projectRoot string, targets []string) {
 		own, err := findGitInfo(projectRoot)
 		if err != nil || own == nil {
@@ -594,7 +616,7 @@ func collectCommonDirExcludePaths(commonDir, skipProjectRoot, currentProjectRoot
 			if err != nil {
 				continue
 			}
-			lock, err := readLockForProject(projectRoot, targetRoot)
+			lock, err := readLockForContext(AppContext{HomeDir: home, ProjectRoot: projectRoot}, targetRoot)
 			if err != nil {
 				// An unreadable lock for a bystander project must not block
 				// this project's exclude refresh; its lines are simply not
@@ -609,7 +631,7 @@ func collectCommonDirExcludePaths(commonDir, skipProjectRoot, currentProjectRoot
 			}
 		}
 	}
-	entries, err := collectProjectStateEntries()
+	entries, err := collectProjectStateEntriesForHome(home)
 	if err != nil {
 		return nil, err
 	}
@@ -623,7 +645,7 @@ func collectCommonDirExcludePaths(commonDir, skipProjectRoot, currentProjectRoot
 		if strings.TrimSpace(skipProjectRoot) != "" && sameCleanPath(cfg.ProjectRoot, skipProjectRoot) {
 			continue
 		}
-		if !effectiveGitExclude(cfg.GitExclude, globalGitExcludeEnabled()) {
+		if !effectiveGitExclude(cfg.GitExclude, globalExcludeDefault) {
 			continue
 		}
 		info, err := findGitInfo(cfg.ProjectRoot)
@@ -676,7 +698,7 @@ func collectCommonDirExcludePaths(commonDir, skipProjectRoot, currentProjectRoot
 		for _, t := range currentTargets {
 			targets[filepath.Clean(t)] = true
 		}
-		if stateDir, sdErr := projectStateDir(currentProjectRoot); sdErr == nil {
+		if stateDir, sdErr := projectStateDirForHome(home, currentProjectRoot); sdErr == nil {
 			statePath := filepath.Join(stateDir, configFileName)
 			if view, viewErr := readProjectConfigView(statePath); viewErr == nil {
 				for _, t := range viewTargetsSorted(view) {
@@ -711,6 +733,14 @@ func collectCommonDirExcludePaths(commonDir, skipProjectRoot, currentProjectRoot
 // and atomically refresh the managed block. Dry runs and non-git
 // directories are no-ops.
 func syncProjectGitExclude(projectRoot string, targets []string, projectOverride *bool, globalEnabled bool, dryRun bool, cliOverride *bool) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return syncProjectGitExcludeForHome(home, projectRoot, targets, projectOverride, globalEnabled, dryRun, cliOverride)
+}
+
+func syncProjectGitExcludeForHome(home, projectRoot string, targets []string, projectOverride *bool, globalEnabled bool, dryRun bool, cliOverride *bool) error {
 	// H1: dry runs are absolute no-ops — never stat or read anything and
 	// never fail on unrelated or exotic .git layouts.
 	if dryRun {
@@ -748,7 +778,7 @@ func syncProjectGitExclude(projectRoot string, targets []string, projectOverride
 		}
 		// Only a genuine historical managed block triggers the locked cleanup;
 		// inside the lock the block is re-confirmed before anything is written.
-		return withGitExcludeLock(info.CommonDir, func() error {
+		return withGitExcludeLockForHome(home, info.CommonDir, func() error {
 			st2, lstatErr2 := os.Lstat(info.ExcludePath)
 			if lstatErr2 != nil || !st2.Mode().IsRegular() {
 				return nil
@@ -757,7 +787,7 @@ func syncProjectGitExclude(projectRoot string, targets []string, projectOverride
 			if readErr2 != nil || !strings.Contains(string(fresh), gitExcludeBegin) {
 				return nil
 			}
-			lines, err := collectCommonDirExcludePaths(info.CommonDir, projectRoot, "", nil)
+			lines, err := collectCommonDirExcludePathsForHome(home, info.CommonDir, projectRoot, "", nil)
 			if err != nil {
 				return err
 			}
@@ -777,19 +807,19 @@ func syncProjectGitExclude(projectRoot string, targets []string, projectOverride
 	// mapping to this common dir — so concurrent or interleaved refreshes of
 	// sibling worktrees can never erase each other's lines, and disabling
 	// one project strips only its own stale lines.
-	return withGitExcludeLock(info.CommonDir, func() error {
+	return withGitExcludeLockForHome(home, info.CommonDir, func() error {
 		if !enabled {
 			// Explicitly disabled via --no-git-exclude: drop this project's
 			// contribution while keeping the union of every other enabled
 			// project on this common dir. An empty union removes the managed
 			// block cleanly.
-			lines, err := collectCommonDirExcludePaths(info.CommonDir, projectRoot, "", nil)
+			lines, err := collectCommonDirExcludePathsForHome(home, info.CommonDir, projectRoot, "", nil)
 			if err != nil {
 				return err
 			}
 			return rewriteGitExcludeBlock(info, lines)
 		}
-		lines, err := collectCommonDirExcludePaths(info.CommonDir, "", projectRoot, targets)
+		lines, err := collectCommonDirExcludePathsForHome(home, info.CommonDir, "", projectRoot, targets)
 		if err != nil {
 			return err
 		}

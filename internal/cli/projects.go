@@ -103,7 +103,11 @@ func projectsRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, configDirName, projectsDirName), nil
+	return projectsRootForHome(home), nil
+}
+
+func projectsRootForHome(home string) string {
+	return filepath.Join(home, configDirName, projectsDirName)
 }
 
 // projectStateEntry is one directory under ~/.agstow/projects.
@@ -119,10 +123,15 @@ type projectStateEntry struct {
 // lock errors are captured per entry, not fatal: `projects` must surface the
 // anomaly instead of hiding it.
 func collectProjectStateEntries() ([]projectStateEntry, error) {
-	root, err := projectsRoot()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
+	return collectProjectStateEntriesForHome(home)
+}
+
+func collectProjectStateEntriesForHome(home string) ([]projectStateEntry, error) {
+	root := projectsRootForHome(home)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {

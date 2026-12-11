@@ -22,7 +22,7 @@
 - **零外部依赖**：完全基于 Go 1.22+ 标准库实现。
 - **不污染项目仓库**：所有项目级配置与按目标隔离的锁文件统一存放在 `~/.agstow/projects/<project-sha256>/`，项目 Git 仓库保持干净。
 - **多类型资产链接**：支持将 `skills`、`agents`、`commands` 或任意自定义顶层类型目录链接至 `.claude`（默认）、任意 `--target` 目录，或通过 `--agent claude,agents` 一次写入多个 agent 目标目录；项目状态 v2 为每个目标目录独立记录声明与锁账本。
-- **远程 Git Skills 管理**：通过浅克隆 `git clone --depth 1`（需本地安装 `git`）将第三方仓库中的精选 skill 同步到 `~/.agstow/skills/third-party/<repo>/`，并使用 `agstow remote` 全生命周期管理。
+- **远程 Git Skills 管理**：通过浅克隆 `git clone --depth 1`（需本地安装 `git`）将第三方仓库中的精选 skill 同步到 `~/.agstow/skills/third-party/<repo>/`，支持 `remote add --discover` 自动扫描发现 `SKILL.md`、`remote pin`/`unpin` 精确锁定/解绑 commit 或 tag，以及 `update remote-skills [repo...]` 按单仓库精准更新并输出可读变更摘要与受影响分组同步提示。
 - **功能型分组升级为资产套餐**：在 `~/.agstow/skill-groups.json` 中按场景/角色组织 skills、rules、agents、commands 等多类型资产；支持 `agstow import` 订阅、`agstow unimport` 干净退订，以及 `agstow sync` 跨项目（含项目内全部目标目录）批量同步变更。
 - **可选的 `.git/info/exclude` 托管**：开启 `gitExclude` 后，`agstow` 在所在 Git 仓库的 `info/exclude` 中以原子方式维护专属标记区块（含 `git worktree` 共享的 commondir 场景），使受管链接对 `git status` 完全隐藏，区块外用户规则原样保留。
 - **资产目录浏览**：`agstow catalog`（别名 `browse`）以完全只读方式盘点资产库中全部可挂载项、已同步的第三方技能与待更新的远程仓库，支持模糊搜索与 JSON 输出。
@@ -59,6 +59,23 @@ my-agent-library/
 
 ## 安装方式
 
+### 预编译二进制（GitHub Releases）
+
+前往 [GitHub Releases](https://github.com/breinzhang/agstow/releases) 下载对应平台的预编译归档（macOS/Linux 为 `tar.gz`，Windows 为 `zip`，覆盖 `amd64` 与 `arm64`），对照 `checksums.txt` 校验后将 `agstow` 放入 `PATH`。
+
+### Homebrew（macOS / Linux）
+
+```sh
+brew install breinzhang/tap/agstow
+```
+
+### Scoop（Windows）
+
+```powershell
+scoop bucket add breinzhang https://github.com/breinzhang/scoop-bucket
+scoop install agstow
+```
+
 ### 使用 `go install`（需 Go 1.22+）
 
 ```sh
@@ -71,6 +88,14 @@ go install github.com/breinzhang/agstow@latest
 git clone https://github.com/breinzhang/agstow.git
 cd agstow
 go build -o agstow .
+```
+
+也可在编译时通过 `-ldflags` 注入版本构建信息（GoReleaser 发布管道默认采用相同方式）：
+
+```sh
+go build -ldflags "-X github.com/breinzhang/agstow/internal/cli.Version=v1.0.0 -X github.com/breinzhang/agstow/internal/cli.Commit=$(git rev-parse --short HEAD) -X github.com/breinzhang/agstow/internal/cli.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o agstow .
+agstow version
+# agstow v1.0.0 (commit: <sha>, built: <utc-timestamp>)
 ```
 
 将编译生成的 `agstow` 可执行文件放入 `PATH` 即可。
@@ -115,20 +140,32 @@ go build -o agstow .
 | `agstow projects [--json]` | 列出全部已登记项目（按项目根排序）及其全部目标目录、订阅分组、受管链接总数与健康摘要。 |
 | `agstow projects prune [--dry-run] [--json]` | 清理僵尸项目状态目录（项目根已从磁盘消失，或完全为空的记录）；疑似损坏的目录永远保留。 |
 | `agstow projects forget [<path>] [--dry-run] [--json]` | 注销单个项目，仅删除其中央状态目录（缺省为当前目录；绝不触碰项目文件或链接）。 |
-| `agstow remote list \| ls` | 列出已配置的远程 Git skill 仓库及其同步/缓存状态。 |
-| `agstow remote add <alias> [<git-url>] [--ref <ref>] --path <p>... [--name <n>] [--sync]` | 添加远程仓库或向已有别名追加 skill 路径；传入 `--sync` 可立即同步。 |
+| `agstow remote list \| ls` | 列出已配置的远程 Git skill 仓库、`pin=<pin>` 状态以及同步/缓存状态。 |
+| `agstow remote add <alias> [<git-url>] [--ref <ref>] (--path <p>... [--name <n>] \| --discover) [--sync]` | 添加远程仓库或向已有别名追加 skill 路径；传入 `--discover` 可自动扫描仓库内全部 `SKILL.md` 目录（与 `--path`/`--name` 互斥），传入 `--sync` 可立即同步。 |
+| `agstow remote pin <alias> [<commit-or-tag>]` | 将远程仓库锁定到指定 commit SHA/tag；省略参数时自动锁定为当前锁文件中已同步的 commit SHA（保留 `ref` 以便后续 `unpin` 恢复）。 |
+| `agstow remote unpin <alias> [--ref <ref>]` | 清除远程仓库的 `pin` 锁定（可选同步更新跟踪的 `--ref`）。 |
 | `agstow remote remove \| rm <alias> [--path <p>]` | 移除整个远程仓库或其中单个已配置的 skill 路径。 |
-| `agstow update remote-skills` | 将所有已配置的远程 Git skills 同步至 `~/.agstow/skills/third-party/`（需要 `git`）。 |
+| `agstow update remote-skills [repo-alias...]` | 同步所有已配置的远程 Git skills，或仅精准更新指定的仓库别名（完整保留其余仓库缓存与锁记录），并输出 `UNCHANGED`/`UPDATED`/`ADDED`/`REMOVED` 变更摘要与受影响分组同步提示（需要 `git`）。 |
 | `agstow group list \| ls` | 列出所有功能型分组及其各类型成员数量。 |
 | `agstow group show <group>` | 查看 `<group>` 中各类型（skills/rules/agents/commands 等）的全部条目以及已订阅该分组的注册项目路径。 |
 | `agstow group add [--no-validate] [--kind <k>] <group> <item...>` | 创建分组或向指定类型（`--kind` 默认 `skills`）追加去重后的条目（默认校验可解析性，传入 `--no-validate` 可跳过校验）。 |
 | `agstow group remove \| rm [--kind <k>] <group> <selector...>` | 从指定分组中精准移除某一类型（默认 `skills`）的一个或多个 selector。 |
 | `agstow group delete \| del <group>` | 删除指定分组（若仍有已注册项目订阅该分组则拒绝删除）。 |
 | `agstow import [flags] <group>` | 在当前项目订阅 `<group>`，并把该分组内全部类型（skills/rules/agents/commands 等）的资产挂载到所选目标目录。 |
-| `agstow unimport [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--dry-run] <group>` | 取消当前项目对 `<group>` 的订阅，并按归属来源跨全部类型安全清理不再被其他分组或显式链接需要的链接。 |
-| `agstow sync [--dry-run] [--git-exclude|--no-git-exclude] <group>` | 将 `<group>` 的最新成员变更同步到所有已订阅的注册项目。 |
-| `agstow doctor [--all-projects] [--fix] [--json] [--git-exclude|--no-git-exclude] [--config <file>]` | 一键健康诊断（全局配置、远程缓存、项目链接、孤儿状态）。存在错误时先完整输出报告再以非零退出。`--fix` 仅执行安全无损修复；用户修改过的（`changed`）目标绝不覆盖。`--git-exclude`/`--no-git-exclude` 在 `--fix` 时最高优先级覆盖项目/全局配置。 |
+| `agstow unimport [--target .claude \| --agent <name>...] [--git-exclude\|--no-git-exclude] [--dry-run] <group>` | 取消当前项目对 `<group>` 的订阅，并按归属来源跨全部类型安全清理不再被其他分组或显式链接需要的链接。 |
+| `agstow sync [--dry-run] [--git-exclude\|--no-git-exclude] <group>` | 将 `<group>` 的最新成员变更同步到所有已订阅的注册项目。 |
+| `agstow doctor [--all-projects] [--fix] [--json] [--git-exclude\|--no-git-exclude] [--config <file>]` | 一键健康诊断（全局配置、远程缓存、项目链接、孤儿状态）。存在错误时先完整输出报告再以非零退出。`--fix` 仅执行安全无损修复；用户修改过的（`changed`）目标绝不覆盖。`--git-exclude`/`--no-git-exclude` 在 `--fix` 时最高优先级覆盖项目/全局配置。 |
 | `agstow completion <bash\|zsh\|fish\|powershell>` | 输出可直接 source/eval 的 Shell 补全脚本，覆盖全部命令、常用 flags 以及 group/remote/kind 动态候选。 |
+| `agstow version \| --version \| -v` | 输出版本与构建元数据（`agstow <Version> (commit: <Commit>, built: <BuildDate>)`）。 |
+| `agstow help \| --help \| -h` | 输出命令行用法摘要。 |
+
+### 退出码说明
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 命令执行成功（对 `doctor` 而言表示零 `ERROR`，仅含 `WARN` 时仍以 `0` 退出）。 |
+| `1` | 参数或 flag 非法、安全预检拦截、Git/文件系统错误，或 `doctor` 检测到至少一项 `ERROR`（完整报告输出后退出）。 |
+| `2` | 未传入任何参数运行（输出用法摘要后以 `2` 退出）。 |
 
 链接类命令（`link`、`unlink`、`apply`、`status`、`import`）支持的通用选项：
 - `--src <dir>`：临时覆盖资产库根目录。
@@ -281,29 +318,43 @@ agstow completion fish > ~/.config/fish/completions/agstow.fish
 agstow completion powershell | Out-String | Invoke-Expression
 ```
 
-脚本覆盖全部命令与常用 flags（含 `--agent` 及其预设名、`--git-exclude`/`--no-git-exclude`、`group add/remove --kind`），并通过隐藏的只读辅助命令 `agstow __complete` 动态提示 group 名称（`group`/`import`/`unimport`/`sync`）、remote 别名（`remote remove`）与资产类型；该辅助查询快速、零写盘，且在 `~/.agstow/` 未初始化时静默返回空输出。
+脚本覆盖全部命令与常用 flags（含 `--agent` 及其预设名、`--git-exclude`/`--no-git-exclude`、`group add/remove --kind`、`remote add --discover`、`remote pin`、`remote unpin --ref`），并通过隐藏的只读辅助命令 `agstow __complete` 动态提示 group 名称（`group`/`import`/`unimport`/`sync`）、remote 别名（`remote remove`/`pin`/`unpin`、`update remote-skills`）与资产类型；该辅助查询快速、零写盘，且在 `~/.agstow/` 未初始化时静默返回空输出。
 
 ## 远程 Skills 管理
 
-直接通过 CLI 管理第三方 Git skill 仓库（持久化至 `~/.agstow/agstow.json`）。同步过程使用浅克隆 `git clone --depth 1`，需要 `PATH` 中可用的 `git`。仓库 URL 禁止内嵌明文凭据，请使用 SSH 密钥或 Git credential helper。
+直接通过 CLI 管理第三方 Git skill 仓库（持久化至 `~/.agstow/agstow.json`）。同步过程使用浅克隆 `git clone --depth 1`，需要 `PATH` 中可用的 `git`。仓库 URL 禁止内嵌明文凭据、查询串、fragment 或 `-` 开头的选项注入，请使用 SSH 密钥或 Git credential helper。
 
 ```sh
 # 添加远程仓库与多个 skill 路径（支持 --ref 与带引号的通配符如 --path "skills/*"）
 agstow remote add acme https://github.com/example/skills.git --ref main --path skills/lint --path skills/test
 
+# 或自动扫描仓库内全部 SKILL.md 目录（跳过 .git 与符号链接；未发现任何 SKILL.md 时零写盘报错）
+agstow remote add acme https://github.com/example/skills.git --discover --sync
+
 # 向已有仓库别名追加新 skill、指定自定义名称并立即同步
 agstow remote add acme --path packs/release --name release-helper --sync
 
-# 查看已配置的远程仓库及同步/缓存状态
+# 锁定远程仓库至当前已同步的 commit SHA，或显式锁定到指定 commit/tag
+agstow remote pin acme
+agstow remote pin acme v1.2.0
+
+# 解除锁定并恢复跟踪配置的 ref（或通过 --ref 切换跟踪分支/标签）
+agstow remote unpin acme
+agstow remote unpin acme --ref main
+
+# 查看已配置的远程仓库、pin 锁定状态及同步/缓存状态
 agstow remote list
 
-# 随时全量同步所有远程仓库
+# 同步全部远程仓库，或按别名精准更新指定的一个或多个仓库
 agstow update remote-skills
+agstow update remote-skills acme
 
 # 移除单个路径或整个仓库别名
 agstow remote remove acme --path skills/test
 agstow remote remove acme
 ```
+
+`agstow update remote-skills` 会对比更新前后的锁状态并输出逐仓库变更摘要（`UNCHANGED`、`UPDATED <old-sha> -> <new-sha>`、`ADDED third-party/<repo>/<skill>`、`REMOVED third-party/<repo>/<skill>`）；若变更的远程技能被 `~/.agstow/skill-groups.json` 中的分组引用，还会列出受影响分组并提示运行 `agstow sync <group>`。
 
 同步后的远程 skill 位于 `third-party/<repo-alias>/<skill-name>` 命名空间下，使用方式与本地 skill 完全一致：
 
@@ -319,7 +370,7 @@ agstow link skills third-party/acme/lint
 agstow init --src /path/to/my-agent-library --proxy socks5://127.0.0.1:1080
 ```
 
-代理环境变量**仅**在 `agstow update remote-skills` 和 `agstow remote add ... --sync` 执行期间传递给 `git` 子进程，且仅从全局 `~/.agstow/agstow.json` 读取。
+代理环境变量**仅**在 `agstow update remote-skills`、`agstow remote add ... --discover` 和 `agstow remote add ... --sync` 执行期间传递给 `git` 子进程，且仅从全局 `~/.agstow/agstow.json` 读取。
 
 ## 功能型分组升级为通用资产套餐
 
