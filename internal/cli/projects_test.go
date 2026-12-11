@@ -482,9 +482,8 @@ func TestProjectPruneDecisionForgedRootKeptAndNotStatuted(t *testing.T) {
 	}
 }
 
-// TestPruneProjectStateDirZombieResurrectionGuard pins item 9: when the state
-// directory is deleted while another process holds .state.lock, prune must
-// finish the removal instead of leaving a resurrected dir with only .state.lock.
+// Prune may receive a stale candidate after another process removes either
+// the entire state directory or just the registration.
 func TestPruneProjectStateDirZombieResurrectionGuard(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
@@ -493,46 +492,20 @@ func TestPruneProjectStateDirZombieResurrectionGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mkdirTestDir(t, stateDir)
-	writeFileContent(t, filepath.Join(stateDir, configFileName), `{"projectRoot": "`+root+`", "targetRoot": ".claude"}`+"\n")
-	lockFile, err := os.OpenFile(filepath.Join(stateDir, projectStateLockFileName), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lockStateFileBlocking(lockFile); err != nil {
-		t.Fatal(err)
-	}
-	// The state dir must still exist for the pre-lock Lstat guard to pass;
-	// the concurrent deletion happens while prune waits on the lock.
-	release := make(chan struct{})
-	go func() {
-		<-release
-		// Simulate the concurrent deleter: remove everything, then release.
-		os.RemoveAll(stateDir)
-		_ = unlockRemoteSkillsFile(lockFile)
-		_ = lockFile.Close()
-	}()
-	close(release)
-	// On heavily loaded -race runs the lock file can be unlinked in the
-	// tiny window while prune is opening it, which darwin surfaces as a
-	// transient "invalid argument" or ENOENT open error depending on the
-	// exact interleaving. That is the benign open race, not a logic
-	// failure: retry once on either.
-	removed, err := pruneProjectStateDir(stateDir)
-	if err != nil && (strings.Contains(err.Error(), "invalid argument") || strings.Contains(err.Error(), "no such file or directory")) {
-		mkdirTestDir(t, stateDir)
-		writeFileContent(t, filepath.Join(stateDir, configFileName), `{"projectRoot": "`+root+`", "targetRoot": ".claude"}`+"\n")
-		removed, err = pruneProjectStateDir(stateDir)
-	}
-	if err != nil {
-		t.Fatalf("prune failed: %v", err)
-	}
-	if !removed {
-		t.Fatal("concurrently-deleted state must count as removed")
-	}
-	if _, serr := os.Lstat(stateDir); serr == nil {
-		entries, _ := os.ReadDir(stateDir)
-		t.Fatalf("zombie resurrection: state dir survived with %d entries", len(entries))
+	mkdirTestDir(t, filepath.Dir(stateDir))
+	for _, fixture := range []string{"missing directory", "lock file only"} {
+		t.Run(fixture, func(t *testing.T) {
+			if fixture == "lock file only" {
+				writeFileContent(t, filepath.Join(stateDir, projectStateLockFileName), "")
+			}
+			removed, err := pruneProjectStateDir(stateDir)
+			if err != nil || !removed {
+				t.Fatalf("prune returned removed=%t, err=%v", removed, err)
+			}
+			if _, err := os.Lstat(stateDir); !os.IsNotExist(err) {
+				t.Fatalf("expected state directory to be absent, got %v", err)
+			}
+		})
 	}
 }
 

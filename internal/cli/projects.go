@@ -516,9 +516,6 @@ func rejectUnsafeProjectStateDir(stateDir string) error {
 	}
 	info, err := os.Lstat(cleanState)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("state directory %s does not exist", cleanState)
-		}
 		return err
 	}
 	if !info.IsDir() {
@@ -692,27 +689,16 @@ func viewHasNoDeclarations(statePath string) (bool, error) {
 //     deleting freshly written state.
 func pruneProjectStateDir(stateDir string) (bool, error) {
 	if err := rejectUnsafeProjectStateDir(stateDir); err != nil {
-		return false, err
-	}
-	// TOCTOU guard: if the state directory was concurrently deleted before we
-	// take the lock, treat it as removed instead of letting withLockFile's
-	// MkdirAll resurrect a zombie directory containing only .state.lock.
-	if info, err := os.Lstat(stateDir); err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return true, nil
 		}
 		return false, err
-	} else if !info.IsDir() {
-		return false, fmt.Errorf("state directory %s is not a directory", stateDir)
 	}
-	removed := false
+	lockPath := filepath.Join(stateDir, projectStateLockFileName)
 	if err := withStateLock(skillGroupsStateLockFileName, func() error {
-		return withProjectStateLockFromStateDir(stateDir, func() error {
-			// Zombie-resurrection guard: withLockFile created .state.lock
-			// (MkdirAll + O_CREATE) even though the directory had been
-			// deleted concurrently while we waited on the lock. If the ONLY
-			// entry is that fresh lock file, the registration is gone —
-			// proceed straight to the final lock-file/dir removal below.
+		return withLockFileInExistingDir(lockPath, func() error {
+			// A concurrent cleanup may have removed the registration and
+			// left only the lock file. Finish removing the empty state.
 			if remaining, rerr := os.ReadDir(stateDir); rerr == nil && len(remaining) == 1 && remaining[0].Name() == projectStateLockFileName {
 				return nil
 			}
@@ -741,6 +727,11 @@ func pruneProjectStateDir(stateDir string) (bool, error) {
 		if errors.Is(err, errSkipPrune) {
 			return false, nil
 		}
+		// The directory may have vanished between validation and opening
+		// the lock. Check the directory itself before ignoring a lock error.
+		if _, statErr := os.Lstat(stateDir); errors.Is(statErr, os.ErrNotExist) {
+			return true, nil
+		}
 		return false, err
 	}
 	// The .state.lock handle is closed at this point; removing the lock file
@@ -748,7 +739,6 @@ func pruneProjectStateDir(stateDir string) (bool, error) {
 	// Windows. If a concurrent writer recreated a child (e.g. a new lock or
 	// config file) after our child sweep, the directory is no longer empty
 	// and we skip instead of deleting fresh state.
-	lockPath := filepath.Join(stateDir, projectStateLockFileName)
 	if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("remove state lock %s: %w", lockPath, err)
 	}
@@ -767,8 +757,7 @@ func pruneProjectStateDir(stateDir string) (bool, error) {
 		// silently swallowed.
 		return false, fmt.Errorf("remove state directory %s: %w", stateDir, err)
 	}
-	removed = true
-	return removed, nil
+	return true, nil
 }
 
 // errSkipPrune signals "re-classified as alive under lock; keep".
@@ -867,7 +856,7 @@ func cmdProjectsForget(args []string) error {
 	// deletion and no os.Stat follows a forged path. A missing state
 	// directory keeps the friendly unregistered message instead.
 	if err := rejectUnsafeProjectStateDir(stateDir); err != nil {
-		if os.IsNotExist(errors.Unwrap(err)) || strings.Contains(err.Error(), "does not exist") {
+		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("project %s is not registered with %s (no state directory %s); run `%s import` inside the project first", expanded, appName, stateDir, appName)
 		}
 		return err
