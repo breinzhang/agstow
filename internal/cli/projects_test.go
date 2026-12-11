@@ -167,7 +167,7 @@ func TestProjectsPruneRemovesMissingRootOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, statErr := os.Lstat(ghostDir); statErr == nil {
-		t.Fatalf(ghostDir)
+		t.Fatal("pruned project state still exists:", ghostDir)
 	}
 	assertPathExists(t, liveDir) // "prune must not remove live project state"
 
@@ -243,7 +243,7 @@ func TestProjectsForgetRemovesOnlyStateDir(t *testing.T) {
 		t.Fatalf("expected FORGOT output:\n%s", out)
 	}
 	if _, err := os.Lstat(stateDir); err == nil {
-		t.Fatalf(stateDir)
+		t.Fatal("forgotten project state still exists:", stateDir)
 	}
 	// Target project untouched: link still present.
 	assertPathExists(t, linkPath) // "forget must not touch project links"

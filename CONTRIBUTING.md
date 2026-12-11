@@ -4,14 +4,14 @@ Thank you for considering contributing to `agstow`!
 
 ## Guiding Principles
 
-- **Zero external dependencies**: `agstow` intentionally relies solely on the Go standard library (`go 1.22+`). Do not add third-party packages to `go.mod`.
+- **Zero external dependencies**: `agstow` intentionally relies solely on the Go standard library (`Go 1.27+`). Do not add third-party packages to `go.mod`.
 - **Safe by default**: Operations must preflight before mutating links, configs, or lock files, and must never delete or overwrite files that `agstow` does not manage.
 - **Cross-platform**: Changes must work on macOS, Linux, and Windows (including Windows symlink/junction/hardlink fallback behavior).
 - **Clean project repositories**: Project metadata lives strictly under `~/.agstow/projects/<sha256>/`, keeping user repositories free of extra config files.
 
 ## Development Setup
 
-1. Install Go 1.22 or later and Git.
+1. Install Go 1.27 or later and Git.
 2. Clone the repository:
    ```sh
    git clone https://github.com/breinzhang/agstow.git

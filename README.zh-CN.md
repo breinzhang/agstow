@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/breinzhang/agstow/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/breinzhang/agstow/ci.yml?branch=main&label=CI" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.22+" />
+    <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.27+" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="macOS | Linux | Windows" />
   </p>
@@ -19,7 +19,7 @@
 
 ## 核心特性
 
-- **零外部依赖**：完全基于 Go 1.22+ 标准库实现。
+- **零外部依赖**：完全基于 Go 1.27+ 标准库实现。
 - **不污染项目仓库**：所有项目级配置与按目标隔离的锁文件统一存放在 `~/.agstow/projects/<project-sha256>/`，项目 Git 仓库保持干净。
 - **多类型资产链接**：支持将 `skills`、`agents`、`commands` 或任意自定义顶层类型目录链接至 `.claude`（默认）、任意 `--target` 目录，或通过 `--agent claude,agents` 一次写入多个 agent 目标目录；项目状态 v2 为每个目标目录独立记录声明与锁账本。
 - **远程 Git Skills 管理**：通过浅克隆 `git clone --depth 1`（需本地安装 `git`）将第三方仓库中的精选 skill 同步到 `~/.agstow/skills/third-party/<repo>/`，支持 `remote add --discover` 自动扫描发现 `SKILL.md`、`remote pin`/`unpin` 精确锁定/解绑 commit 或 tag，以及 `update remote-skills [repo...]` 按单仓库精准更新并输出可读变更摘要与受影响分组同步提示。
@@ -76,7 +76,7 @@ scoop bucket add breinzhang https://github.com/breinzhang/scoop-bucket
 scoop install agstow
 ```
 
-### 使用 `go install`（需 Go 1.22+）
+### 使用 `go install`（需 Go 1.27+）
 
 ```sh
 go install github.com/breinzhang/agstow@latest

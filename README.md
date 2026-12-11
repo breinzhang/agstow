@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/breinzhang/agstow/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/breinzhang/agstow/ci.yml?branch=main&label=CI" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.22+" />
+    <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.27+" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0 License" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="macOS | Linux | Windows" />
   </p>
@@ -19,7 +19,7 @@
 
 ## Features
 
-- **Zero external dependencies**: Built strictly with the Go 1.22+ standard library.
+- **Zero external dependencies**: Built strictly with the Go 1.27+ standard library.
 - **Clean project repositories**: All per-project configuration and per-target lock files live under `~/.agstow/projects/<project-sha256>/`, never cluttering your Git repos.
 - **Multi-kind asset linking**: Link `skills`, `agents`, `commands`, or any custom top-level kind directory into `.claude` (default), any `--target` directory (e.g., `.agents`), or several **agent targets at once** via `--agent claude,agents`, with isolated lock tracking per target root and per-target declarations in project state v2.
 - **Remote Git skills**: Pull curated skills from third-party Git repositories via shallow `git clone --depth 1` (requires `git` on `PATH`) into `~/.agstow/skills/third-party/<repo>/`, auto-discover `SKILL.md` directories with `remote add --discover`, pin/unpin exact commits or tags with `remote pin`/`unpin`, and selectively sync one or more repos with `update remote-skills [repo...]` plus readable diff summaries and affected-group sync hints.
@@ -76,7 +76,7 @@ scoop bucket add breinzhang https://github.com/breinzhang/scoop-bucket
 scoop install agstow
 ```
 
-### Using `go install` (Go 1.22+)
+### Using `go install` (Go 1.27+)
 
 ```sh
 go install github.com/breinzhang/agstow@latest
