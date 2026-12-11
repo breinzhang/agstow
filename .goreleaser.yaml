@@ -16,7 +16,6 @@ builds:
     goos:
       - darwin
       - linux
-      - windows
     goarch:
       - amd64
       - arm64
@@ -24,13 +23,9 @@ builds:
       - -s -w -X github.com/breinzhang/agstow/internal/cli.Version={{.Tag}} -X github.com/breinzhang/agstow/internal/cli.Commit={{.ShortCommit}} -X github.com/breinzhang/agstow/internal/cli.BuildDate={{.Date}}
 
 archives:
-  - id: default
+  - id: homebrew
     formats:
       - tar.gz
-    format_overrides:
-      - goos: windows
-        formats:
-          - zip
     name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     files:
@@ -50,29 +45,3 @@ changelog:
       - "^docs:"
       - "^test:"
       - "^chore:"
-
-brews:
-  - name: agstow
-    repository:
-      owner: breinzhang
-      name: homebrew-tap
-      token: '{{ envOrDefault "HOMEBREW_TAP_GITHUB_TOKEN" "" }}'
-    skip_upload: '{{ if not (envOrDefault "HOMEBREW_TAP_GITHUB_TOKEN" "") }}true{{ else }}auto{{ end }}'
-    homepage: https://github.com/breinzhang/agstow
-    description: Stow and link shared AI coding agent assets into project workspaces
-    license: Apache-2.0
-    install: |
-      bin.install "agstow"
-    test: |
-      system "#{bin}/agstow", "version"
-
-scoops:
-  - name: agstow
-    repository:
-      owner: breinzhang
-      name: scoop-bucket
-      token: '{{ envOrDefault "SCOOP_BUCKET_GITHUB_TOKEN" "" }}'
-    skip_upload: '{{ if not (envOrDefault "SCOOP_BUCKET_GITHUB_TOKEN" "") }}true{{ else }}auto{{ end }}'
-    homepage: https://github.com/breinzhang/agstow
-    description: Stow and link shared AI coding agent assets into project workspaces
-    license: Apache-2.0

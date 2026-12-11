@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 )
 
@@ -22,7 +23,7 @@ const (
 //
 //	-ldflags "-X github.com/breinzhang/agstow/internal/cli.Version=... -X github.com/breinzhang/agstow/internal/cli.Commit=... -X github.com/breinzhang/agstow/internal/cli.BuildDate=..."
 var (
-	Version   = "v1.0.0"
+	Version   = ""
 	Commit    = "none"
 	BuildDate = "unknown"
 )
@@ -157,7 +158,14 @@ func writeVersion(w io.Writer, args []string) error {
 	if w == nil {
 		w = os.Stdout
 	}
-	_, err := fmt.Fprintf(w, "%s %s (commit: %s, built: %s)\n", appName, Version, Commit, BuildDate)
+	version := Version
+	if version == "" {
+		version = "(devel)"
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+			version = info.Main.Version
+		}
+	}
+	_, err := fmt.Fprintf(w, "%s %s (commit: %s, built: %s)\n", appName, version, Commit, BuildDate)
 	return err
 }
 
