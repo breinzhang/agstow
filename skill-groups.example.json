@@ -1,3 +1,11 @@
 {
-  "groups": {}
+  "groups": {
+    "go-backend": {
+      "skills": ["superpowers/test-driven-development", "third-party/example/code-review"],
+      "rules": ["go-style.md"],
+      "agents": ["reviewer.md"],
+      "commands": ["git/commit.md"]
+    },
+    "docs": ["custom/writing-skill"]
+  }
 }

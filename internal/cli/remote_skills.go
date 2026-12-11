@@ -339,19 +339,19 @@ func cmdRemoteAdd(args []string) error {
 	if len(rest) == 2 {
 		gitURL = strings.TrimSpace(rest[1])
 	}
-	if len(paths) == 0 {
+	if len(paths.values) == 0 {
 		return errors.New("at least one --path is required")
 	}
 	nameVal := strings.TrimSpace(*nameFlag)
-	if nameProvided && len(paths) > 1 {
+	if nameProvided && len(paths.values) > 1 {
 		return errors.New("--name cannot be used with multiple --path values")
 	}
 	if nameProvided && nameVal == "" {
 		return errors.New("--name must not be empty")
 	}
 
-	newSkills := make([]ForeignSkill, 0, len(paths))
-	for _, raw := range paths {
+	newSkills := make([]ForeignSkill, 0, len(paths.values))
+	for _, raw := range paths.values {
 		rawPath := strings.TrimSpace(raw)
 		if rawPath == "" {
 			return errors.New("--path must not be empty")

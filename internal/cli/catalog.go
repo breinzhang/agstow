@@ -122,9 +122,9 @@ func buildCatalogReport(cfg Config, kindFilter, query string) (catalogReport, er
 		Pending:    []catalogPending{},
 	}
 
-	groups, _, groupErr := readSkillGroupsIfExists()
-	if groupErr != nil {
-		return report, groupErr
+	store, _, storeErr := readSkillGroupStoreIfExists()
+	if storeErr != nil {
+		return report, storeErr
 	}
 
 	remoteEntries, pending, err := catalogRemoteEntries(cfg.ForeignSkills)
@@ -177,7 +177,7 @@ func buildCatalogReport(cfg Config, kindFilter, query string) (catalogReport, er
 			continue
 		}
 		entries := sortCatalogEntries(byKind[kind])
-		entries = filterCatalogEntries(entries, groups, lowerQuery, kind)
+		entries = filterCatalogEntries(entries, store, lowerQuery, kind)
 		// When an explicit --query is given, drop kind sections that match
 		// nothing instead of printing empty "kind (0):" headings.
 		if lowerQuery != "" && len(entries) == 0 {
@@ -438,8 +438,10 @@ func sortCatalogEntries(entries []catalogEntry) []catalogEntry {
 }
 
 // filterCatalogEntries applies the case-insensitive --query filter over kind,
-// name, group and source, and annotates skills with their group memberships.
-func filterCatalogEntries(entries []catalogEntry, groups map[string][]string, lowerQuery, kind string) []catalogEntry {
+// name, group and source, and annotates every kind with its multi-kind group
+// memberships (skills match through the skill hierarchy, other kinds through
+// exact/prefix selectors).
+func filterCatalogEntries(entries []catalogEntry, store *skillGroupStore, lowerQuery, kind string) []catalogEntry {
 	// Collect every known skill name once so bare-leaf selectors can be
 	// matched against the full population (unique-leaf resolution).
 	var allSkills []string
@@ -450,7 +452,7 @@ func filterCatalogEntries(entries []catalogEntry, groups map[string][]string, lo
 	}
 	out := make([]catalogEntry, 0, len(entries))
 	for _, entry := range entries {
-		ownerGroups := catalogGroupsFor(groups, entry, allSkills)
+		ownerGroups := catalogGroupsFor(store, entry, allSkills)
 		entry.Groups = ownerGroups
 		if lowerQuery != "" && !catalogEntryMatches(entry, ownerGroups, lowerQuery) {
 			continue
@@ -461,20 +463,81 @@ func filterCatalogEntries(entries []catalogEntry, groups map[string][]string, lo
 }
 
 // catalogGroupsFor returns the sorted group names whose selectors match the
-// entry (exact skill name, category prefix, whole-catalog wildcard, or unique
-// bare leaf name).
-func catalogGroupsFor(groups map[string][]string, entry catalogEntry, allSkills []string) []string {
+// entry. Skills match through catalogSelectorCovers (qualified/category/
+// wildcard/unique-leaf); every other kind matches a group exactly like
+// resolveGenericKind resolves the selector: "all" matches everything, an
+// exact relative selector covers its own subtree, and a bare-leaf shorthand
+// covers the resolved file ("reviewer" covers "reviewer.md" and a same-named
+// directory wins only when no sibling file shares the stem).
+func catalogGroupsFor(store *skillGroupStore, entry catalogEntry, allSkills []string) []string {
 	var matched []string
-	for name, selectors := range groups {
-		for _, selector := range selectors {
-			if catalogSelectorCovers(selector, entry.Kind, entry.Name, allSkills) {
-				matched = append(matched, name)
-				break
+	for name, kinds := range store.groups {
+		covered := false
+		if entry.Kind == "skills" {
+			for _, selector := range kinds.get("skills") {
+				if isAllArg(selector) || stringSliceContains(kinds.get("skills"), "*") {
+					covered = true
+					break
+				}
+				if catalogSelectorCovers(selector, entry.Kind, entry.Name, allSkills) {
+					covered = true
+					break
+				}
 			}
+		} else {
+			covered = genericSelectorCoversName(kinds.get(entry.Kind), entry.Name)
+		}
+		if covered {
+			matched = append(matched, name)
 		}
 	}
 	sort.Strings(matched)
 	return matched
+}
+
+// genericSelectorCoversName reports whether any selector in the list names a
+// non-skill asset, mirroring resolveGenericKind's resolution rules: "all"
+// matches everything, a qualified selector covers its own subtree, a bare
+// leaf covers the direct child file with the extension stripped, and a bare
+// directory selector covers entries under it.
+func genericSelectorCoversName(selectors []string, name string) bool {
+	nameNorm := strings.Trim(strings.ReplaceAll(name, "\\", "/"), "/")
+	if nameNorm == "" {
+		return false
+	}
+	for _, selector := range selectors {
+		selector = strings.Trim(strings.ReplaceAll(strings.TrimSpace(selector), "\\", "/"), "/")
+		if selector == "" {
+			continue
+		}
+		if isAllArg(selector) {
+			return true
+		}
+		// Qualified selector covers its own subtree (selector "git/commit"
+		// matches entry "git/commit", "git/commit/msg.md").
+		if selector == nameNorm || strings.HasPrefix(nameNorm, selector+"/") {
+			return true
+		}
+		// A selector pointing at a directory covers entries under it.
+		if strings.HasSuffix(selector, "/*") {
+			if p := strings.TrimSuffix(selector, "/*"); p != "" && strings.HasPrefix(nameNorm, p+"/") {
+				return true
+			}
+		}
+		// Bare-leaf shorthand: a selector without "/" covers a top-level
+		// entry whose name equals it or whose extension-stripped stem
+		// equals it ("reviewer" covers "reviewer.md"); a directory entry
+		// under the same stem is covered too.
+		if !strings.Contains(selector, "/") {
+			if !strings.Contains(nameNorm, "/") && (selector == nameNorm || selector == strings.TrimSuffix(nameNorm, filepath.Ext(nameNorm))) {
+				return true
+			}
+			if strings.HasPrefix(nameNorm, selector+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // catalogSelectorCovers reports whether a skill-groups selector matches a
@@ -490,8 +553,8 @@ func catalogSelectorCovers(selector, kind, name string, allSkills []string) bool
 		return false
 	}
 	if kind != "skills" {
-		// Group ownership is skills-only by design: even the "*" wildcard
-		// never tags agents, commands, rules or other kinds.
+		// Non-skill kinds are matched through genericSelectorCoversName in
+		// catalogGroupsFor; this function stays skills-specific.
 		return false
 	}
 	if isAllArg(selector) {

@@ -401,8 +401,11 @@ func TestDoctorDegradedResolutionProtectsDeclaredBroken(t *testing.T) {
 
 	// Lock entries: beta (declared, degraded), custom/a (declared via
 	// category), stranger (commands kind — matches nothing).
-	writeEntry := func(kind, name, source string) {
+	writeEntry := func(kind, name, source string, owners ...string) {
 		t.Helper()
+		if len(owners) == 0 {
+			owners = []string{"dev"}
+		}
 		lock := readTestLock(t, targetRoot)
 		if len(lock.Entries) == 0 {
 			lock = Lock{Version: 1, TargetRoot: targetRoot}
@@ -410,7 +413,7 @@ func TestDoctorDegradedResolutionProtectsDeclaredBroken(t *testing.T) {
 		lock.Entries = append(lock.Entries, LockEntry{
 			Kind: kind, Name: name, Source: source,
 			Target:      filepath.Join(targetRoot, kind, name),
-			OwnerGroups: []string{"dev"}, CreatedAt: "2024-01-01T00:00:00Z",
+			OwnerGroups: owners, CreatedAt: "2024-01-01T00:00:00Z",
 		})
 		lockPath, lerr := lockPathForProject(projectDir, targetRoot)
 		if lerr != nil {
@@ -424,7 +427,11 @@ func TestDoctorDegradedResolutionProtectsDeclaredBroken(t *testing.T) {
 	}
 	writeEntry("skills", "beta", filepath.Join(src, "skills", "beta"))
 	writeEntry("skills", "custom/a", filepath.Join(src, "skills", "custom", "a"))
-	writeEntry("commands", "stranger", filepath.Join(src, "commands", "stranger"))
+	// P2 multi-kind: a commands entry owned by the subscribed group is now
+	// fail-closed protected during degraded resolution (it must survive).
+	writeEntry("commands", "owned", filepath.Join(src, "commands", "owned"))
+	// A truly undeclared entry (no ownership provenance at all) is residue.
+	writeEntry("commands", "stranger", filepath.Join(src, "commands", "stranger"), "")
 
 	out, err := tolerantDoctorRun(t, "--fix")
 	if err != nil && !strings.Contains(err.Error(), "doctor found errors") {
@@ -434,19 +441,24 @@ func TestDoctorDegradedResolutionProtectsDeclaredBroken(t *testing.T) {
 		t.Fatalf("expected degraded-resolution warning, got:\n%s", out)
 	}
 	lock2 := readTestLock(t, targetRoot)
-	var hasBeta, hasCustom, hasStranger bool
+	var hasBeta, hasCustom, hasOwned, hasStranger bool
 	for _, e := range lock2.Entries {
 		switch {
 		case e.Kind == "skills" && e.Name == "beta":
 			hasBeta = true
 		case e.Kind == "skills" && e.Name == "custom/a":
 			hasCustom = true
+		case e.Kind == "commands" && e.Name == "owned":
+			hasOwned = true
 		case e.Kind == "commands" && e.Name == "stranger":
 			hasStranger = true
 		}
 	}
 	if !hasBeta || !hasCustom {
 		t.Fatalf("degraded declared entries must survive --fix (beta=%v custom/a=%v); lock: %+v", hasBeta, hasCustom, lock2.Entries)
+	}
+	if !hasOwned {
+		t.Fatalf("P2 multi-kind: group-owned commands entry must survive degraded --fix; lock: %+v", lock2.Entries)
 	}
 	if hasStranger {
 		t.Fatalf("undeclared commands/stranger must be pruned by --fix; lock: %+v", lock2.Entries)

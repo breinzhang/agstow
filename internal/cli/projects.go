@@ -150,6 +150,31 @@ func collectProjectStateEntries() ([]projectStateEntry, error) {
 }
 
 // collectProjectViews builds the read-only per-project views.
+// mergeViewTargetGroups collects the union of all target-level skillGroups
+// declared in a v2 project state file (empty when absent or unreadable).
+func mergeViewTargetGroups(statePath string) ([]string, error) {
+	view, err := readProjectConfigView(statePath)
+	if err != nil {
+		return nil, err
+	}
+	var groups []string
+	for i := range view.Targets {
+		groups = appendUniqueStrings(groups, view.Targets[i].SkillGroups...)
+	}
+	return groups, nil
+}
+
+// appendUniqueStrings appends values not yet present, keeping order.
+func appendUniqueStrings(dst []string, values ...string) []string {
+	for _, v := range values {
+		if !stringSliceContains(dst, v) {
+			dst = append(dst, v)
+		}
+	}
+	return dst
+}
+
+// collectProjectViews builds the read-only per-project views.
 func collectProjectViews() ([]projectView, error) {
 	stateEntries, err := collectProjectStateEntries()
 	if err != nil {
@@ -195,6 +220,13 @@ func collectProjectViews() ([]projectView, error) {
 		// nil (append([]string(nil), ...)) would serialize "groups": null.
 		view.Groups = append([]string{}, cfg.SkillGroups...)
 		sort.Strings(view.Groups)
+		// v2 projects subscribe per target; surface every target's groups
+		// (deduplicated, sorted) so multi-kind declarations stay visible.
+		statePath := filepath.Join(item.stateDir, configFileName)
+		if viewTargetGroups, mergeErr := mergeViewTargetGroups(statePath); mergeErr == nil && len(viewTargetGroups) > 0 {
+			view.Groups = appendUniqueStrings(view.Groups, viewTargetGroups...)
+			sort.Strings(view.Groups)
+		}
 
 		// projectRoot hash must match the state directory name <project-sha256>.
 		expected, dirErr := projectStateDir(root)
@@ -305,6 +337,27 @@ type projectLocks struct {
 	order        []string
 	byTarget     map[string]Lock
 	totalEntries int
+}
+
+// forTarget returns a view of the locks containing only the given target
+// root's lock (used by doctor to scope per-target checks). H6: targetRoot is
+// resolved against the EXPLICIT projectRoot (never the CWD), so running
+// doctor --all-projects from another directory cannot mis-scope locks.
+func (l projectLocks) forTarget(projectRoot, targetRoot string) projectLocks {
+	out := projectLocks{order: []string{}, byTarget: map[string]Lock{}, totalEntries: 0}
+	requested, err := resolveTargetRootForProject(projectRoot, targetRoot)
+	if err != nil {
+		requested = targetRoot
+	}
+	for _, key := range l.order {
+		if sameTargetPath(key, requested) {
+			lock := l.byTarget[key]
+			out.order = append(out.order, key)
+			out.byTarget[key] = lock
+			out.totalEntries += len(lock.Entries)
+		}
+	}
+	return out
 }
 
 // collectProjectLocks reads every <sha256>.lock.json under
@@ -582,8 +635,11 @@ func projectPruneDecision(item projectStateEntry) string {
 		return "" // projectRoot replaced by a non-directory: prunable
 	}
 	// Fully empty record: no declared links, no subscribed groups, and no
-	// lock entries anywhere under the state directory.
-	if isEmptyLinks(item.cfg.Links) && len(item.cfg.SkillGroups) == 0 {
+	// lock entries anywhere under the state directory. v2 projects declare
+	// per target, so the view (v1 or v2) decides emptiness.
+	statePath := filepath.Join(item.stateDir, configFileName)
+	empty, viewErr := viewHasNoDeclarations(statePath)
+	if viewErr == nil && empty {
 		locks, lockErr := collectProjectLocks(item.stateDir, root)
 		if lockErr != nil {
 			return "lock files unreadable; keeping suspicious state directory"
@@ -594,6 +650,23 @@ func projectPruneDecision(item projectStateEntry) string {
 		return "project still holds managed link lock entries; keeping state directory"
 	}
 	return "project still declares links or subscribes to skill groups; keeping state directory"
+}
+
+// viewHasNoDeclarations reports whether the project state file (v1 or v2)
+// carries no skill group subscriptions and no link declarations at all.
+func viewHasNoDeclarations(statePath string) (bool, error) {
+	view, err := readProjectConfigView(statePath)
+	if err != nil {
+		return false, err
+	}
+	for i := range view.Targets {
+		// L2: links carrying only empty selector lists count as no
+		// declarations, matching viewIsEmptyTargets semantics.
+		if len(view.Targets[i].SkillGroups) > 0 || !isEmptyLinks(view.Targets[i].Links) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // pruneProjectStateDir deletes a zombie state directory under the proper lock

@@ -75,12 +75,12 @@ func completionCandidates(category string) {
 
 // completionGroupNames reads skill-groups.json without creating anything.
 func completionGroupNames() []string {
-	groups, _, err := readSkillGroupsIfExists()
+	store, _, err := readSkillGroupStoreIfExists()
 	if err != nil {
 		return nil
 	}
-	names := make([]string, 0, len(groups))
-	for name := range groups {
+	names := make([]string, 0, len(store.groups))
+	for name := range store.groups {
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -141,6 +141,8 @@ func bashCompletionScript() string {
 __%[1]s_groups() { %[1]s __complete groups 2>/dev/null; }
 __%[1]s_repos() { %[1]s __complete repos 2>/dev/null; }
 __%[1]s_kinds() { %[1]s __complete kinds 2>/dev/null; }
+__%[1]s_agents() { echo "claude agents codex cursor gemini copilot"; }
+__%[1]s_kind_names() { echo "skills rules agents commands"; }
 
 _%[1]s() {
 	local cur prev cword
@@ -153,12 +155,13 @@ _%[1]s() {
 	COMPREPLY=()
 
 	local l1="%[2]s"
-	local flags_apply="--all --config --src --target --force --dry-run --prune"
-	local flags_link="--force --dry-run --config --src --target"
-	local flags_unlink="--all --dry-run --config --src --target"
+	local flags_apply="--all --config --src --target --agent --git-exclude --no-git-exclude --force --dry-run --prune"
+	local flags_link="--force --dry-run --config --src --target --agent --git-exclude --no-git-exclude"
+	local flags_unlink="--all --dry-run --config --src --target --agent --git-exclude --no-git-exclude"
 	local flags_json="--json"
 	local flags_dry="--dry-run"
-	local flags_doctor="--all-projects --fix --json --config"
+	local flags_group="--dry-run --git-exclude --no-git-exclude"
+	local flags_doctor="--all-projects --fix --json --config --git-exclude --no-git-exclude"
 	local flags_catalog="--query --json --src --config"
 	local flags_remote="--ref --path --name --sync"
 	local flags_proxy="--proxy"
@@ -174,7 +177,8 @@ _%[1]s() {
 			case "$prev" in
 				--src|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
 				--proxy) COMPREPLY=() ;;
-				*) COMPREPLY=( $(compgen -W "$flags_proxy --src --target" -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
+				*) COMPREPLY=( $(compgen -W "$flags_proxy --src --target --agent --git-exclude --no-git-exclude" -- "$cur") ) ;;
 			esac ;;
 		catalog|browse)
 			case "$prev" in
@@ -183,7 +187,7 @@ _%[1]s() {
 				*) COMPREPLY=( $(compgen -W "$(__%[1]s_kinds) $flags_catalog" -- "$cur") ) ;;
 			esac ;;
 		projects)
-			local sub="${COMP_WORDS[2]}"
+			local sub="${COMP_WORDS[2]:-}"
 			if [[ "$sub" == "prune" || "$sub" == "forget" ]]; then
 				COMPREPLY=( $(compgen -W "$flags_dry $flags_json" -- "$cur") )
 			else
@@ -199,29 +203,31 @@ _%[1]s() {
 		link|add)
 			case "$prev" in
 				--config|--src|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
 				*) COMPREPLY=( $(compgen -W "$(__%[1]s_kinds) $flags_link" -- "$cur") ) ;;
 			esac ;;
 		unlink|remove|rm|clean)
 			case "$prev" in
 				--config|--src|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
 				*) COMPREPLY=( $(compgen -W "$(__%[1]s_kinds) $flags_unlink" -- "$cur") ) ;;
 			esac ;;
 		import)
 			case "$prev" in
 				--config|--src|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
 				*) COMPREPLY=( $(compgen -W "$(__%[1]s_groups) $flags_link" -- "$cur") ) ;;
 			esac ;;
 		unimport)
 			case "$prev" in
 				--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
-				*) COMPREPLY=( $(compgen -W "$(__%[1]s_groups) $flags_dry --target" -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
+				*) COMPREPLY=( $(compgen -W "$(__%[1]s_groups) $flags_group --target --agent" -- "$cur") ) ;;
 			esac ;;
 		sync)
-			case "$prev" in
-				*) COMPREPLY=( $(compgen -W "$(__%[1]s_groups) $flags_dry" -- "$cur") ) ;;
-			esac ;;
+			COMPREPLY=( $(compgen -W "$(__%[1]s_groups) $flags_group" -- "$cur") ) ;;
 		remote)
-			local sub="${COMP_WORDS[2]}"
+			local sub="${COMP_WORDS[2]:-}"
 			case "$sub" in
 				add)
 					case "$prev" in
@@ -234,14 +240,20 @@ _%[1]s() {
 					COMPREPLY=( $(compgen -W "list ls add remove rm" -- "$cur") ) ;;
 			esac ;;
 		group)
-			local sub="${COMP_WORDS[2]}"
+			local sub="${COMP_WORDS[2]:-}"
 			case "$sub" in
 				show)
 					COMPREPLY=( $(compgen -W "$(__%[1]s_groups)" -- "$cur") ) ;;
 				add)
-					COMPREPLY=( $(compgen -W "--no-validate $(__%[1]s_groups)" -- "$cur") ) ;;
+					case "$prev" in
+						--kind) COMPREPLY=( $(compgen -W "$(__%[1]s_kind_names)" -- "$cur") ) ;;
+						*) COMPREPLY=( $(compgen -W "--no-validate --kind $(__%[1]s_groups)" -- "$cur") ) ;;
+					esac ;;
 				remove|rm)
-					COMPREPLY=( $(compgen -W "$(__%[1]s_groups)" -- "$cur") ) ;;
+					case "$prev" in
+						--kind) COMPREPLY=( $(compgen -W "$(__%[1]s_kind_names)" -- "$cur") ) ;;
+						*) COMPREPLY=( $(compgen -W "--kind $(__%[1]s_groups)" -- "$cur") ) ;;
+					esac ;;
 				delete|del)
 					COMPREPLY=( $(compgen -W "$(__%[1]s_groups)" -- "$cur") ) ;;
 				*)
@@ -252,12 +264,14 @@ _%[1]s() {
 		apply)
 			case "$prev" in
 				--config|--src|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
 				*) COMPREPLY=( $(compgen -W "$flags_apply" -- "$cur") ) ;;
 			esac ;;
 		status|list|ls)
 			case "$prev" in
 				--config|--target) COMPREPLY=( $(compgen -f -- "$cur") ) ;;
-				*) COMPREPLY=( $(compgen -W "--config --target" -- "$cur") ) ;;
+				--agent) COMPREPLY=( $(compgen -W "$(__%[1]s_agents)" -- "$cur") ) ;;
+				*) COMPREPLY=( $(compgen -W "--config --target --agent" -- "$cur") ) ;;
 			esac ;;
 		version|help)
 			COMPREPLY=() ;;
@@ -279,6 +293,8 @@ func zshCompletionScript() string {
 __%[1]s_groups() { %[1]s __complete groups 2>/dev/null; }
 __%[1]s_repos() { %[1]s __complete repos 2>/dev/null; }
 __%[1]s_kinds() { %[1]s __complete kinds 2>/dev/null; }
+__%[1]s_agents() { echo "claude agents codex cursor gemini copilot"; }
+__%[1]s_kind_names() { echo "skills rules agents commands"; }
 
 _%[1]s() {
 	local -a l1
@@ -347,7 +363,7 @@ _%[1]s() {
 					fi
 					;;
 				doctor)
-					_arguments '--all-projects[check every registered project]' '--fix[safe auto-repair]' '--json[JSON output]' '--config[external config]:path:_files'
+					_arguments '--all-projects[check every registered project]' '--fix[safe auto-repair]' '--json[JSON output]' '--config[external config]:path:_files' '--git-exclude[enable git exclude repairs]' '--no-git-exclude[disable git exclude repairs]'
 					;;
 				completion)
 					_arguments '1:shell:(bash zsh fish powershell)'
@@ -355,27 +371,27 @@ _%[1]s() {
 				link|add)
 					local -a kinds
 					kinds=($(__%[1]s_kinds))
-					_arguments '--force[replace symlinks]' '--dry-run[preview only]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '1:kind:($kinds)'
+					_arguments '--force[replace symlinks]' '--dry-run[preview only]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '--agent[target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management]' '--no-git-exclude[disable git exclude management]' '1:kind:($kinds)'
 					;;
 				unlink|remove|rm|clean)
 					local -a kinds
 					kinds=($(__%[1]s_kinds))
-					_arguments '--all[unlink all]' '--dry-run[preview only]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '1:kind:($kinds)'
+					_arguments '--all[unlink all]' '--dry-run[preview only]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '--agent[target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management]' '--no-git-exclude[disable git exclude management]' '1:kind:($kinds)'
 					;;
 				import)
 					local -a grps
 					grps=($(__%[1]s_groups))
-					_arguments '--force[replace symlinks]' '--dry-run[preview only]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '1:group:($grps)'
+					_arguments '--force[replace symlinks]' '--dry-run[preview only]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '--agent[target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management]' '--no-git-exclude[disable git exclude management]' '1:group:($grps)'
 					;;
 				unimport)
 					local -a grps
 					grps=($(__%[1]s_groups))
-					_arguments '--dry-run[preview only]' '--target[target root]:path:_files -/' '1:group:($grps)'
+					_arguments '--dry-run[preview only]' '--target[target root]:path:_files -/' '--agent[target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management]' '--no-git-exclude[disable git exclude management]' '1:group:($grps)'
 					;;
 				sync)
 					local -a grps
 					grps=($(__%[1]s_groups))
-					_arguments '--dry-run[preview only]' '1:group:($grps)'
+					_arguments '--dry-run[preview only]' '--git-exclude[enable git exclude management]' '--no-git-exclude[disable git exclude management]' '1:group:($grps)'
 					;;
 				remote)
 					if [[ ${#words} -ge 2 && "${words[2]}" == add ]]; then
@@ -403,8 +419,8 @@ _%[1]s() {
 					grps=($(__%[1]s_groups))
 					case "${words[1]}" in
 						show) _arguments '1:group:($grps)' ;;
-						add) _arguments '--no-validate[skip validation]' '1:group:($grps)' '*:selector:' ;;
-						remove|rm) _arguments '1:group:($grps)' '*:selector:' ;;
+						add) _arguments '--no-validate[skip validation]' '--kind[asset kind]:kind:($(__%[1]s_kind_names))' '1:group:($grps)' '*:selector:' ;;
+						remove|rm) _arguments '--kind[asset kind]:kind:($(__%[1]s_kind_names))' '1:group:($grps)' '*:selector:' ;;
 						delete|del) _arguments '1:group:($grps)' ;;
 						list|ls) _arguments '1:group:($grps)' ;;
 						*) local -a subs
@@ -417,13 +433,13 @@ _%[1]s() {
 					_arguments '1:target:(remote-skills)'
 					;;
 				init)
-					_arguments '--src[library root]:path:_files -/' '--target[target root]:path:_files -/' '--proxy[proxy url]:url:'
+					_arguments '--src[library root]:path:_files -/' '--target[target root]:path:_files -/' '--agent[default target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management by default]' '--no-git-exclude[disable git exclude management by default]' '--proxy[proxy url]:url:'
 					;;
 				apply)
-					_arguments '--all[apply all]' '--force[replace symlinks]' '--dry-run[preview only]' '--prune[remove undeclared]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/'
+					_arguments '--all[apply all]' '--force[replace symlinks]' '--dry-run[preview only]' '--prune[remove undeclared]' '--config[config path]:path:_files' '--src[source root]:path:_files -/' '--target[target root]:path:_files -/' '--agent[target agents]:agent:($(__%[1]s_agents))' '--git-exclude[enable git exclude management]' '--no-git-exclude[disable git exclude management]'
 					;;
 				status|list|ls)
-					_arguments '--config[config path]:path:_files' '--target[target root]:path:_files -/'
+					_arguments '--config[config path]:path:_files' '--target[target root]:path:_files -/' '--agent[target agents]:agent:($(__%[1]s_agents))'
 					;;
 			esac
 			;;
@@ -462,6 +478,8 @@ complete -c %[1]s -n '__fish_seen_subcommand_from doctor; and not __fish_seen_su
 complete -c %[1]s -n '__fish_seen_subcommand_from doctor; and not __fish_seen_subcommand_from remote group projects update' -l fix -d 'safe auto-repair'
 complete -c %[1]s -n '__fish_seen_subcommand_from doctor; and not __fish_seen_subcommand_from remote group projects update' -l json -d 'JSON output'
 complete -c %[1]s -n '__fish_seen_subcommand_from doctor; and not __fish_seen_subcommand_from remote group projects update' -l config -d 'external config' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from doctor; and not __fish_seen_subcommand_from remote group projects update' -l git-exclude -d 'enable git exclude repairs'
+complete -c %[1]s -n '__fish_seen_subcommand_from doctor; and not __fish_seen_subcommand_from remote group projects update' -l no-git-exclude -d 'disable git exclude repairs'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish powershell' -d shell
 
@@ -471,6 +489,9 @@ complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_
 complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l config -d 'config path' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l src -d 'source root' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'target agents' -r -a '(__%[1]s_agents)'
+complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management'
+complete -c %[1]s -n '__fish_seen_subcommand_from link add; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion; and test (count (commandline -opc)) -eq 2' -a '(__%[1]s_kinds)' -d kind
 complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l all -d 'unlink all'
@@ -478,6 +499,9 @@ complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and no
 complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l config -d 'config path' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l src -d 'source root' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'target agents' -r -a '(__%[1]s_agents)'
+complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management'
+complete -c %[1]s -n '__fish_seen_subcommand_from unlink remove rm clean; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion; and test (count (commandline -opc)) -eq 2' -a '(__%[1]s_groups)' -d group
 complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l force -d 'replace symlinks'
@@ -485,13 +509,30 @@ complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_su
 complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l config -d 'config path' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l src -d 'source root' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'target agents' -r -a '(__%[1]s_agents)'
+complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management'
+complete -c %[1]s -n '__fish_seen_subcommand_from import; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from unimport; and not __fish_seen_subcommand_from remote group projects update doctor completion; and test (count (commandline -opc)) -eq 2' -a '(__%[1]s_groups)' -d group
 complete -c %[1]s -n '__fish_seen_subcommand_from unimport; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l dry-run -d 'preview only'
 complete -c %[1]s -n '__fish_seen_subcommand_from unimport; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from unimport; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'target agents' -r -a '(__%[1]s_agents)'
+complete -c %[1]s -n '__fish_seen_subcommand_from unimport; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management'
+complete -c %[1]s -n '__fish_seen_subcommand_from unimport; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from sync; and not __fish_seen_subcommand_from remote group projects update doctor completion; and test (count (commandline -opc)) -eq 2' -a '(__%[1]s_groups)' -d group
 complete -c %[1]s -n '__fish_seen_subcommand_from sync; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l dry-run -d 'preview only'
+complete -c %[1]s -n '__fish_seen_subcommand_from sync; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management'
+complete -c %[1]s -n '__fish_seen_subcommand_from sync; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management'
+
+complete -c %[1]s -n '__fish_seen_subcommand_from status list ls; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'target agents' -r -a '(__%[1]s_agents)'
+
+function __%[1]s_agents
+	printf '%%s\n' claude agents codex cursor gemini copilot
+end
+function __%[1]s_kind_names
+	printf '%%s\n' skills rules agents commands
+end
 
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and test (count (commandline -opc)) -eq 2' -a 'list ls add remove rm'
 complete -c %[1]s -n '__fish_seen_subcommand_from remote; and __fish_seen_subcommand_from remove rm; and test (count (commandline -opc)) -eq 3' -a '(__%[1]s_repos)' -d alias
@@ -505,11 +546,15 @@ complete -c %[1]s -n '__fish_seen_subcommand_from group; and test (count (comman
 complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcommand_from show remove rm delete del; and test (count (commandline -opc)) -eq 3' -a '(__%[1]s_groups)' -d group
 complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from remote link unlink import; and test (count (commandline -opc)) -eq 3' -a '(__%[1]s_groups)' -d group
 complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcommand_from add; and not __fish_seen_subcommand_from remote link unlink import' -l no-validate -d 'skip validation'
+complete -c %[1]s -n '__fish_seen_subcommand_from group; and __fish_seen_subcommand_from add remove rm; and not __fish_seen_subcommand_from remote link unlink import' -l kind -d 'asset kind' -r -a '(__%[1]s_kind_names)'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from update' -a 'remote-skills' -d target
 
 complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l src -d 'library root' -r -a '(__fish_complete_directories)'
 complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'default target agents' -r -a '(__%[1]s_agents)'
+complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management by default'
+complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management by default'
 complete -c %[1]s -n '__fish_seen_subcommand_from init; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l proxy -d 'proxy url' -r
 
 complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l all -d 'apply all'
@@ -519,6 +564,9 @@ complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_sub
 complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l config -d 'config path' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l src -d 'source root' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
+complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l agent -d 'target agents' -r -a '(__%[1]s_agents)'
+complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l git-exclude -d 'enable git exclude management'
+complete -c %[1]s -n '__fish_seen_subcommand_from apply; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l no-git-exclude -d 'disable git exclude management'
 
 complete -c %[1]s -n '__fish_seen_subcommand_from status list ls; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l config -d 'config path' -r
 complete -c %[1]s -n '__fish_seen_subcommand_from status list ls; and not __fish_seen_subcommand_from remote group projects update doctor completion' -l target -d 'target root' -r
@@ -554,6 +602,27 @@ Register-ArgumentCompleter -CommandName %[1]s -ScriptBlock {
 	function agstow-emit($cands, [string]$word) {
 		@($cands) | Where-Object { $_ -like "$word*" } | Sort-Object -Unique | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
 	}
+	$prev = ''
+	if ($wordToComplete -eq '') {
+		# Cursor sits at the start of a new (empty) word after a space: the
+		# LAST element is the previous word (--agent <TAB> must see --agent,
+		# not import).
+		if ($elems.Count -ge 1) { $prev = [string]$elems[$elems.Count - 1].Extent.Text }
+	} elseif ($elems.Count -ge 2) {
+		# Currently typing a word: the previous word is one element back.
+		$prev = [string]$elems[$elems.Count - 2].Extent.Text
+	}
+
+	# Flag-value completion: after --agent offer the preset names; after
+	# --kind (group add/remove) offer the kind names — before command names.
+	if ($prev -eq '--agent') {
+		agstow-emit @('claude','agents','codex','cursor','gemini','copilot') $wordToComplete
+		return
+	}
+	if ($cmd -eq 'group' -and $sub -in @('add','remove','rm') -and $prev -eq '--kind') {
+		agstow-emit @('skills','rules','agents','commands') $wordToComplete
+		return
+	}
 
 	# Top level only while the first command word is still being typed: either
 	# no command word yet, or one exists and it is partially typed. A trailing
@@ -577,30 +646,30 @@ Register-ArgumentCompleter -CommandName %[1]s -ScriptBlock {
 			agstow-emit $cands $wordToComplete
 		}
 		'doctor' {
-			agstow-emit @('--all-projects','--fix','--json','--config') $wordToComplete
+			agstow-emit @('--all-projects','--fix','--json','--config','--git-exclude','--no-git-exclude') $wordToComplete
 		}
 		'completion' {
 			agstow-emit @('bash','zsh','fish','powershell') $wordToComplete
 		}
 		{ $_ -in @('import') } {
 			$groups = @(agstow-list groups)
-			agstow-emit ($groups + @('--force','--dry-run','--config','--src','--target')) $wordToComplete
+			agstow-emit ($groups + @('--force','--dry-run','--config','--src','--target','--agent','--git-exclude','--no-git-exclude')) $wordToComplete
 		}
 		{ $_ -in @('unimport') } {
 			$groups = @(agstow-list groups)
-			agstow-emit ($groups + @('--dry-run','--target')) $wordToComplete
+			agstow-emit ($groups + @('--dry-run','--target','--agent','--git-exclude','--no-git-exclude')) $wordToComplete
 		}
 		{ $_ -eq 'sync' } {
 			$groups = @(agstow-list groups)
-			agstow-emit ($groups + @('--dry-run')) $wordToComplete
+			agstow-emit ($groups + @('--dry-run','--git-exclude','--no-git-exclude')) $wordToComplete
 		}
 		{ $_ -in @('link','add') } {
 			$kinds = @(agstow-list kinds)
-			agstow-emit ($kinds + @('--force','--dry-run','--config','--src','--target')) $wordToComplete
+			agstow-emit ($kinds + @('--force','--dry-run','--config','--src','--target','--agent','--git-exclude','--no-git-exclude')) $wordToComplete
 		}
 		{ $_ -in @('unlink','remove','rm','clean') } {
 			$kinds = @(agstow-list kinds)
-			agstow-emit ($kinds + @('--all','--dry-run','--config','--src','--target')) $wordToComplete
+			agstow-emit ($kinds + @('--all','--dry-run','--config','--src','--target','--agent','--git-exclude','--no-git-exclude')) $wordToComplete
 		}
 		'remote' {
 			$cands = @()
@@ -616,11 +685,14 @@ Register-ArgumentCompleter -CommandName %[1]s -ScriptBlock {
 			$cands = @('list','ls','show','add','remove','rm','delete','del')
 			if ($sub -eq 'add') {
 				$groups = @(agstow-list groups)
-				$cands = $groups + @('--no-validate')
+				# Kind names are only completed after --kind (handled above);
+				# they must not pollute the default position-argument candidates.
+				$cands = $groups + @('--no-validate','--kind')
 			}
 			elseif ($sub -in @('show','remove','rm','delete','del')) {
 				$groups = @(agstow-list groups)
-				$cands = $groups
+				if ($sub -in @('remove','rm')) { $cands = $groups + @('--kind') }
+				else { $cands = $groups }
 			}
 			agstow-emit $cands $wordToComplete
 		}
@@ -628,13 +700,13 @@ Register-ArgumentCompleter -CommandName %[1]s -ScriptBlock {
 			agstow-emit @('remote-skills') $wordToComplete
 		}
 		'init' {
-			agstow-emit @('--src','--target','--proxy') $wordToComplete
+			agstow-emit @('--src','--target','--agent','--git-exclude','--no-git-exclude','--proxy') $wordToComplete
 		}
 		'apply' {
-			agstow-emit @('--all','--force','--dry-run','--prune','--config','--src','--target') $wordToComplete
+			agstow-emit @('--all','--force','--dry-run','--prune','--config','--src','--target','--agent','--git-exclude','--no-git-exclude') $wordToComplete
 		}
 		{ $_ -in @('status','list','ls') } {
-			agstow-emit @('--config','--target') $wordToComplete
+			agstow-emit @('--config','--target','--agent') $wordToComplete
 		}
 		default {
 			# version/help and unknown commands accept no flags: nothing to

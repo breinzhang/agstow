@@ -45,6 +45,22 @@ func TestMergeConfigMergesLinkMapByKind(t *testing.T) {
 	if got.Proxy != "http://project-proxy:8081" {
 		t.Fatalf("proxy = %q, want override value", got.Proxy)
 	}
+
+	on := true
+	off := false
+	baseWithGit := base
+	baseWithGit.GitExclude = &on
+	got = mergeConfig(baseWithGit, Config{})
+	if got.GitExclude == nil || !*got.GitExclude {
+		t.Fatalf("nil override GitExclude must preserve base value, got %v", got.GitExclude)
+	}
+	got = mergeConfig(baseWithGit, Config{GitExclude: &off})
+	if got.GitExclude == nil || *got.GitExclude {
+		t.Fatalf("non-nil override GitExclude must override base value, got %v", got.GitExclude)
+	}
+	if !*baseWithGit.GitExclude {
+		t.Fatal("mergeConfig must not mutate base GitExclude pointer")
+	}
 }
 
 func envSliceToMap(env []string) map[string]string {
@@ -1327,29 +1343,43 @@ func TestCmdLinkWritesAndMergesProjectConfig(t *testing.T) {
 		}
 	})
 
-	var cfg Config
-	data, err := os.ReadFile(stateConfigPath)
+	// v0.3.0: link declarations live per target under "targets" (schemaVersion 2).
+	view, err := readProjectConfigView(stateConfigPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		t.Fatal(err)
+	if view.SchemaVersion != schemaVersion2 {
+		t.Fatalf("schemaVersion = %d, want %d", view.SchemaVersion, schemaVersion2)
 	}
 	canonical, err := canonicalAbsolutePath(projectRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ProjectRoot != canonical {
-		t.Fatalf("projectRoot = %q, want %q", cfg.ProjectRoot, canonical)
+	if view.ProjectRoot != canonical {
+		t.Fatalf("projectRoot = %q, want %q", view.ProjectRoot, canonical)
 	}
-	if cfg.SourceRoot != sourceRoot {
-		t.Fatalf("sourceRoot = %q, want %q", cfg.SourceRoot, sourceRoot)
+	if view.SourceRoot != sourceRoot {
+		t.Fatalf("sourceRoot = %q, want %q", view.SourceRoot, sourceRoot)
 	}
-	if strings.Join(cfg.Links["skills"], ",") != "cat" {
-		t.Fatalf("skills config = %v, want cat", cfg.Links["skills"])
+	legacy := readConfigForTest(t, stateConfigPath)
+	if legacy.TargetRoot != defaultTargetRoot {
+		t.Fatalf("targetRoot = %q, want %q", legacy.TargetRoot, defaultTargetRoot)
 	}
-	if strings.Join(cfg.Links["agents"], ",") != "reviewer.md" {
-		t.Fatalf("agents config = %v, want reviewer.md", cfg.Links["agents"])
+	var scoped Config
+	ok := false
+	for _, target := range view.Targets {
+		if sameTargetPath(target.TargetRoot, defaultTargetRoot) {
+			scoped, ok = configForViewTarget(view, target.TargetRoot)
+		}
+	}
+	if !ok {
+		t.Fatalf("missing %s target in %s", defaultTargetRoot, stateConfigPath)
+	}
+	if strings.Join(scoped.Links["skills"], ",") != "cat" {
+		t.Fatalf("skills config = %v, want cat", scoped.Links["skills"])
+	}
+	if strings.Join(scoped.Links["agents"], ",") != "reviewer.md" {
+		t.Fatalf("agents config = %v, want reviewer.md", scoped.Links["agents"])
 	}
 	raw := readRawJSONMap(t, stateConfigPath)
 	if _, hasForeign := raw["foreignSkills"]; hasForeign {
@@ -1972,4 +2002,15 @@ func itemSet(items []LinkItem) map[string]string {
 		out[it.Target] = it.Source
 	}
 	return out
+}
+
+// readConfigForTest loads a project state file through the production
+// v2-aware reader (schemaVersion-aware legacy projection).
+func readConfigForTest(t *testing.T, path string) Config {
+	t.Helper()
+	cfg, _, err := readConfigIfExists(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

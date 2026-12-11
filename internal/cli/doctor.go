@@ -96,16 +96,24 @@ func displayUserPath(path string) string {
 }
 
 func cmdDoctor(args []string) error {
+	reordered, err := reorderFlags(args, map[string]bool{
+		"config": true,
+	})
+	if err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	allProjects := fs.Bool("all-projects", false, "check every registered project instead of only the current one")
 	fix := fs.Bool("fix", false, "apply safe lossless repairs; never touches changed targets")
 	jsonOut := fs.Bool("json", false, "output structured JSON")
 	configPath := fs.String("config", "", "read-only external config overlay; conflicts with --all-projects")
-	if err := fs.Parse(args); err != nil {
+	gitExclude := fs.Bool("git-exclude", false, "force-enable managed info/exclude repairs")
+	noGitExclude := fs.Bool("no-git-exclude", false, "disable managed info/exclude repairs")
+	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("usage: %s doctor [--all-projects] [--fix] [--json] [--config <path>]", appName)
+		return fmt.Errorf("usage: %s doctor [--all-projects] [--fix] [--json] [--git-exclude|--no-git-exclude] [--config <path>]", appName)
 	}
 	if *allProjects && strings.TrimSpace(*configPath) != "" {
 		return errors.New("--all-projects and --config are mutually exclusive; pass only one")
@@ -115,8 +123,12 @@ func cmdDoctor(args []string) error {
 	if *fix && strings.TrimSpace(*configPath) != "" {
 		return errors.New("--fix and --config cannot be combined; external configs are read-only")
 	}
+	gitOverride, err := parseGitExcludeFlags(*gitExclude, *noGitExclude)
+	if err != nil {
+		return err
+	}
 
-	opts := Options{ConfigPath: *configPath}
+	opts := Options{ConfigPath: *configPath, GitExcludeOverride: gitOverride}
 	if *configPath != "" {
 		// External --config is always read-only and must be validated before
 		// any lock is taken (same contract as the apply/link commands).
@@ -126,8 +138,10 @@ func cmdDoctor(args []string) error {
 	}
 
 	doctor := &doctorRunner{
-		allProjects: *allProjects,
-		fix:         *fix,
+		allProjects:        *allProjects,
+		fix:                *fix,
+		gitExcludeOverride: gitOverride,
+		externalConfigPath: *configPath,
 	}
 	if *fix && *jsonOut {
 		// Repair helpers (ensureLink/removeLink/applyLinksToLock) print their
@@ -165,10 +179,12 @@ func cmdDoctor(args []string) error {
 }
 
 type doctorRunner struct {
-	allProjects bool
-	fix         bool
-	sourceRoot  string
-	report      doctorReport
+	allProjects        bool
+	fix                bool
+	sourceRoot         string
+	report             doctorReport
+	gitExcludeOverride *bool
+	externalConfigPath string
 }
 
 // checkProjectStateLocked inspects a single project under the doctor lock
@@ -493,42 +509,55 @@ func loadExternalConfigOnly(path string) (Config, error) {
 	// configs stay literal.
 	cfg.SourceRoot = strings.TrimSpace(expandVars(cfg.SourceRoot))
 	cfg.TargetRoot = strings.TrimSpace(expandVars(cfg.TargetRoot))
+	// H2b/H2d: an external v2 config's full target set drives doctor's
+	// per-target scoping too; expand each key like loadEffectiveConfig.
+	if len(cfg.TargetRoots) > 0 {
+		expanded := make([]string, 0, len(cfg.TargetRoots))
+		for _, t := range cfg.TargetRoots {
+			expanded = append(expanded, strings.TrimSpace(expandVars(t)))
+		}
+		cfg.TargetRoots = expanded
+	}
 	return cfg, nil
 }
 
 // checkSkillGroups validates skill-groups.json and that every configured
 // member resolves to a local or remote skill.
 func (d *doctorRunner) checkSkillGroups(cfg *Config, scope *doctorProjectScope) error {
-	groups, exists, err := readSkillGroupsIfExists()
-	if err != nil {
+	store, exists, storeErr := readSkillGroupStoreIfExists()
+	if storeErr != nil {
 		scope.Checks = append(scope.Checks, doctorCheck{
 			Category: "skill-groups",
 			Level:    doctorLevelError,
-			Message:  err.Error(),
+			Message:  storeErr.Error(),
 		})
 		return nil
 	}
-	if !exists {
-		if len(cfg.SkillGroups) > 0 {
-			scope.Checks = append(scope.Checks, doctorCheck{
-				Category: "skill-groups",
-				Level:    doctorLevelError,
-				Message:  fmt.Sprintf("project subscribes to skill groups %s but %s does not exist", strings.Join(cfg.SkillGroups, ", "), displayUserPath(mustSkillGroupsPath())),
-			})
-		}
-		return nil
+	if exists {
+		return d.checkSkillGroupStore(cfg, store, scope)
 	}
+	if len(cfg.SkillGroups) > 0 {
+		scope.Checks = append(scope.Checks, doctorCheck{
+			Category: "skill-groups",
+			Level:    doctorLevelError,
+			Message:  fmt.Sprintf("project subscribes to skill groups %s but %s does not exist", strings.Join(cfg.SkillGroups, ", "), displayUserPath(mustSkillGroupsPath())),
+		})
+	}
+	return nil
+}
+
+// checkSkillGroupStore validates every defined group across every asset kind.
+// Subscribed groups downgrade nothing: a broken selector in a subscribed group
+// is an ERROR, while unsubscribed groups downgrade failures to WARN.
+func (d *doctorRunner) checkSkillGroupStore(cfg *Config, store *skillGroupStore, scope *doctorProjectScope) error {
 	scope.Checks = append(scope.Checks, doctorCheck{
 		Category: "skill-groups",
 		Level:    doctorLevelOK,
-		Message:  fmt.Sprintf("skill groups file parses cleanly (%d group(s))", len(groups)),
+		Message:  fmt.Sprintf("skill groups file parses cleanly (%d group(s))", len(store.groups)),
 	})
-
 	srcRoot := strings.TrimSpace(cfg.SourceRoot)
-	// A subscription to a group that is not defined at all is an ERROR for
-	// this project; it would silently resolve to nothing at apply time.
 	for _, name := range cfg.SkillGroups {
-		if _, ok := groups[name]; !ok {
+		if _, ok := store.groups[name]; !ok {
 			scope.Checks = append(scope.Checks, doctorCheck{
 				Category:     "skill-groups",
 				Level:        doctorLevelError,
@@ -537,29 +566,28 @@ func (d *doctorRunner) checkSkillGroups(cfg *Config, scope *doctorProjectScope) 
 			})
 		}
 	}
-	// Iterate EVERY defined group, not only the groups this project subscribes
-	// to: a broken selector anywhere in skill-groups.json matters for every
-	// consumer of the file. Unsubscribed groups downgrade failures to WARN so
-	// they do not fail this project's doctor run.
-	names := make([]string, 0, len(groups))
-	for name := range groups {
+	names := make([]string, 0, len(store.groups))
+	for name := range store.groups {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		selectors := groups[name]
+		kinds := store.groups[name]
 		subscribed := stringSliceContains(cfg.SkillGroups, name)
-		for _, selector := range selectors {
-			if !doctorSelectorResolves(srcRoot, cfg.ForeignSkills, selector) {
-				level := doctorLevelWarn
-				if subscribed {
-					level = doctorLevelError
+		for _, kind := range kinds.kindNames() {
+			for _, selector := range kinds.get(kind) {
+				if !doctorGenericSelectorResolves(srcRoot, cfg.ForeignSkills, kind, selector) {
+					level := doctorLevelWarn
+					if subscribed {
+						level = doctorLevelError
+					}
+					scope.Checks = append(scope.Checks, doctorCheck{
+						Category:     "skill-groups",
+						Level:        level,
+						Message:      fmt.Sprintf("group %q member %q (%s) does not resolve to a local source item", name, selector, kind),
+						SuggestedFix: fmt.Sprintf("run `%s group remove %s --kind %s %s`", appName, name, kind, selector),
+					})
 				}
-				scope.Checks = append(scope.Checks, doctorCheck{
-					Category: "skill-groups",
-					Level:    level,
-					Message:  fmt.Sprintf("group %q member %q does not resolve to a local or remote skill", name, selector),
-				})
 			}
 		}
 	}
@@ -576,6 +604,28 @@ func mustSkillGroupsPath() string {
 
 // doctorSelectorResolves reports whether a skill selector names an existing
 // local skill or a remote skill that is configured and synchronized.
+// doctorGenericSelectorResolves reports whether a group member of the given
+// kind resolves: skills go through the full skill hierarchy (including remote
+// third-party skills), while every other kind resolves against the source
+// library exactly like the generic link resolver.
+func doctorGenericSelectorResolves(srcRoot string, repositories []ForeignSkillRepository, kind, selector string) bool {
+	if isAllArg(selector) {
+		return true
+	}
+	if kind == "skills" || normalizeKind(kind) == "skills" {
+		return doctorSelectorResolves(srcRoot, repositories, selector)
+	}
+	if srcRoot == "" || validateKindName(kind) != nil {
+		return false
+	}
+	// P2: reuse the generic resolver verbatim so doctor, catalog grouping
+	// and real link resolution can never disagree on what resolves (same
+	// bare-leaf shorthand "reviewer" -> "reviewer.md" and identical
+	// file/directory precedence).
+	_, err := resolveGenericKind(srcRoot, defaultTargetRoot, kind, selector)
+	return err == nil
+}
+
 func doctorSelectorResolves(srcRoot string, repositories []ForeignSkillRepository, selector string) bool {
 	if isAllArg(selector) {
 		return true
@@ -973,7 +1023,33 @@ func (d *doctorRunner) checkCurrentProject(opts Options, cwd string) (doctorProj
 			// the source root / skill-groups / remote-cache checks. The project
 			// scope must not repeat those global-scope checks: it only runs the
 			// link-health diagnostics for the external targetRoot below.
-			if strings.TrimSpace(cfg.TargetRoot) != "" {
+			targetWasRelative := strings.TrimSpace(cfg.TargetRoot) != "" && !filepath.IsAbs(cfg.TargetRoot)
+			// Low: a relative target root (e.g. a multi-segment .github/copilot)
+			// is resolved against the cwd, so the project root IS the cwd — never
+			// a single filepath.Dir truncation of the resolved target path. Use
+			// the canonical absolute cwd so the resolved target carries no
+			// symlink ancestors and matches lock entries seeded the same way.
+			if strings.TrimSpace(cfg.ProjectRoot) == "" && targetWasRelative {
+				if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+					if canon, canonErr := canonicalAbsolutePath(cwd); canonErr == nil {
+						cfg.ProjectRoot = canon
+					} else {
+						cfg.ProjectRoot = filepath.Clean(cwd)
+					}
+				}
+			}
+			// Resolve the target root exactly the way project locks do
+			// (resolveTargetRootForProject against the canonical project root)
+			// so the boundary validation anchors at the project root and never
+			// flags canonical system aliases (macOS /var -> /private/var) as
+			// symlink ancestors of the target.
+			if strings.TrimSpace(cfg.ProjectRoot) != "" && strings.TrimSpace(cfg.TargetRoot) != "" && targetWasRelative {
+				if resolved, resErr := resolveTargetRootForProject(cfg.ProjectRoot, cfg.TargetRoot); resErr == nil {
+					cfg.TargetRoot = resolved
+				} else if abs, absErr := absoluteCleanPath(cfg.TargetRoot); absErr == nil {
+					cfg.TargetRoot = abs
+				}
+			} else if strings.TrimSpace(cfg.TargetRoot) != "" {
 				if abs, absErr := absoluteCleanPath(cfg.TargetRoot); absErr == nil {
 					cfg.TargetRoot = abs
 				}
@@ -994,7 +1070,7 @@ func (d *doctorRunner) checkCurrentProject(opts Options, cwd string) (doctorProj
 						Message:  fmt.Sprintf("project lock files are corrupt: %v", lockErr),
 					})
 				} else if len(locks.order) > 0 {
-					d.checkProjectLinks(cfg, locks, &scope)
+					d.checkProjectLinksMultiTarget(cfg, locks, &scope, filepath.Join(stateDir, configFileName))
 				}
 			}
 			return scope, nil
@@ -1005,19 +1081,47 @@ func (d *doctorRunner) checkCurrentProject(opts Options, cwd string) (doctorProj
 		}, nil
 	}
 	entry := projectStateEntry{stateDir: stateDir, exists: true}
-	cfg, _, cfgErr := readConfigIfExists(filepath.Join(stateDir, configFileName))
+	statePath := filepath.Join(stateDir, configFileName)
+	cfg, _, cfgErr := readConfigIfExists(statePath)
 	entry.cfg = cfg
 	entry.cfgErr = cfgErr
-	// Merge the external --config overlay read-only for diagnostics: never
-	// write anything back to the external file. Values (sourceRoot/targetRoot)
-	// get the same single-pass variable expansion as normal --config loading.
-	if opts.ConfigPath != "" {
-		external, extErr := loadExternalConfigOnly(opts.ConfigPath)
+	// Merge the external --config overlay read-only for diagnostics using the
+	// unified 4-layer merge model shared with apply / loadEffectiveConfig.
+	if opts.ConfigPath != "" && cfgErr == nil {
+		ext, extView, isV2, extErr := readExternalOverlay(opts.ConfigPath)
 		if extErr != nil {
 			return doctorProjectScope{}, extErr
 		}
-		cfg = mergeConfig(cfg, external)
-		entry.cfg = cfg
+		globalBase, gErr := globalBaselineConfig()
+		if gErr != nil {
+			return doctorProjectScope{}, gErr
+		}
+		var effectiveTarget string
+		var targetRoots []string
+		if isV2 {
+			targetRoots = viewTargetsSorted(extView)
+			if len(targetRoots) > 0 {
+				effectiveTarget = targetRoots[0]
+			} else {
+				effectiveTarget = globalBase.TargetRoot
+			}
+		} else {
+			if ext.TargetRoot != "" {
+				effectiveTarget = ext.TargetRoot
+			} else {
+				effectiveTarget = globalBase.TargetRoot
+			}
+			if effectiveTarget == "" || filepath.Clean(effectiveTarget) == "." {
+				effectiveTarget = defaultTargetRoot
+			}
+			targetRoots = []string{effectiveTarget}
+		}
+		rebuilt, rErr := resolveOverlayTargetConfig(opts, statePath, effectiveTarget)
+		if rErr != nil {
+			return doctorProjectScope{}, rErr
+		}
+		rebuilt.TargetRoots = targetRoots
+		entry.cfg = rebuilt
 	}
 	return d.checkProjectState(entry), nil
 }
@@ -1095,9 +1199,54 @@ func (d *doctorRunner) checkProjectState(entry projectStateEntry) doctorProjectS
 	if len(cfg.ForeignSkills) > 0 {
 		merged.ForeignSkills = cfg.ForeignSkills
 	}
+	if cfg.GitExclude != nil {
+		v := *cfg.GitExclude
+		merged.GitExclude = &v
+	}
 	merged.ProjectRoot = cfg.ProjectRoot
 	merged.Links = cfg.Links
 	merged.SkillGroups = cfg.SkillGroups
+	overlayActive := strings.TrimSpace(d.externalConfigPath) != ""
+	// P2: scope the doctor's declaration view to each configured target of
+	// schemaVersion >= 2 records so multi-target projects check every
+	// target's declarations against their own lock (no false "undeclared
+	// residue" for the second target).
+	if view, viewErr := readProjectConfigView(statePath); viewErr == nil && view.SchemaVersion >= schemaVersion2 {
+		// H5: a registered project run with an external --config keeps the
+		// merged overlay declarations; the state view only scopes per-target
+		// checks and must NOT clobber the overlay's own target selection.
+		viewKeys := viewTargetsSorted(view)
+		overlayTargets := cfg.TargetRoots
+		if overlayActive && len(overlayTargets) > 0 {
+			merged.TargetRoots = overlayTargets
+			merged.TargetRoot = overlayTargets[0]
+			// High-2: the overlay's own declarations must win even when the
+			// overlay's first target coincides with a persisted state target —
+			// the state view describes the registered project, not the
+			// external config being diagnosed. checkProjectLinksMultiTarget
+			// re-scopes per-target declarations from the external view.
+			merged.Links = cfg.Links
+			merged.SkillGroups = cfg.SkillGroups
+		} else if overlayActive {
+			// H1f: a v1 external overlay that omits targetRoot drives the
+			// project's effective single target. The rebuilt overlay config
+			// already carries exactly that target's declarations — keep them
+			// and never project the state view's first-target snapshot or
+			// multi-target key list into the diagnosis.
+			merged.TargetRoots = nil
+			merged.Links = cfg.Links
+			merged.SkillGroups = cfg.SkillGroups
+		} else {
+			merged.TargetRoots = viewKeys
+			if len(merged.TargetRoots) > 0 {
+				merged.TargetRoot = merged.TargetRoots[0]
+				if first, ok := configForViewTarget(view, merged.TargetRoot); ok {
+					merged.Links = first.Links
+					merged.SkillGroups = first.SkillGroups
+				}
+			}
+		}
+	}
 	cfg = merged
 
 	// Validate the recorded projectRoot BEFORE touching the filesystem: a
@@ -1169,8 +1318,388 @@ func (d *doctorRunner) checkProjectState(entry projectStateEntry) doctorProjectS
 	if strings.TrimSpace(scope.sourceRoot) == "" {
 		scope.sourceRoot = strings.TrimSpace(cfg.SourceRoot)
 	}
-	d.checkProjectLinks(cfg, locks, &scope)
+	d.checkProjectLinksMultiTarget(cfg, locks, &scope, statePath)
+	if overlayActive {
+		// H2d: overlay mode on a registered project keeps the external
+		// config's declarations — re-scoping targets from the persisted state
+		// view (or folding in its per-target declarations) would replace what
+		// the overlay declares with unrelated persisted state. Targets and
+		// declarations stay exactly as merged above.
+	} else {
+		d.checkProjectGitExclude(cfg, &scope, statePath)
+	}
 	return scope
+}
+
+// checkProjectGitExclude verifies the managed block in the project's
+// git repository matches the current managed links when the project has
+// gitExclude enabled, and warns about a stale block when it is disabled.
+// --fix safely refreshes (or removes) this project's share of the block.
+func (d *doctorRunner) checkProjectGitExclude(cfg Config, scope *doctorProjectScope, statePath string) {
+	if strings.TrimSpace(cfg.ProjectRoot) == "" {
+		return
+	}
+	info, err := findGitInfo(cfg.ProjectRoot)
+	if err != nil {
+		scope.Checks = append(scope.Checks, doctorCheck{
+			Category: "git-exclude",
+			Level:    doctorLevelWarn,
+			Message:  fmt.Sprintf("could not inspect git metadata for %s: %v", displayUserPath(cfg.ProjectRoot), err),
+		})
+		return
+	}
+	if info == nil {
+		return
+	}
+	targets := cfg.TargetRoots
+	if len(targets) == 0 {
+		targets = []string{cfg.TargetRoot}
+	}
+	var projectOverride *bool
+	if stored, ok, err := readConfigIfExists(statePath); err == nil && ok {
+		projectOverride = stored.GitExclude
+	}
+	enabled := effectiveGitExclude(projectOverride, globalGitExcludeEnabled())
+	// H7: an explicit --git-exclude/--no-git-exclude flag outranks both the
+	// project config and the global config (CLI > project > global).
+	if d.gitExcludeOverride != nil {
+		enabled = *d.gitExcludeOverride
+	}
+	var existing []string
+	if lines, err := readGitExcludeBlock(info.ExcludePath); err == nil {
+		existing = lines
+	}
+	var expected []string
+	if enabled {
+		// C3: expected content is the full union of every enabled project
+		// mapping to this common dir (including this one), not just this
+		// project's own links — the block is shared across worktrees.
+		expected, err = collectCommonDirExcludePaths(info.CommonDir, "", cfg.ProjectRoot, targets)
+		if err != nil {
+			scope.Checks = append(scope.Checks, doctorCheck{
+				Category: "git-exclude",
+				Level:    doctorLevelWarn,
+				Message:  fmt.Sprintf("could not collect managed paths for info/exclude: %v", err),
+			})
+			return
+		}
+	} else {
+		// M2: this repo keeping exclude management off must NOT flag the
+		// sibling-enabled union as drift; the shared block legitimately
+		// carries whatever every enabled worktree still owns.
+		expected, err = collectCommonDirExcludePaths(info.CommonDir, cfg.ProjectRoot, "", nil)
+		if err != nil {
+			scope.Checks = append(scope.Checks, doctorCheck{
+				Category: "git-exclude",
+				Level:    doctorLevelWarn,
+				Message:  fmt.Sprintf("could not collect managed paths for info/exclude: %v", err),
+			})
+			return
+		}
+	}
+	var current []string
+	for _, line := range existing {
+		if strings.TrimSpace(line) != "" {
+			current = append(current, line)
+		}
+	}
+	drift := !equalStringSlices(current, expected)
+	if !drift {
+		scope.Checks = append(scope.Checks, doctorCheck{
+			Category: "git-exclude",
+			Level:    doctorLevelOK,
+			Message:  "managed info/exclude block matches this project's links",
+		})
+		return
+	}
+	scope.Checks = append(scope.Checks, doctorCheck{
+		Category: "git-exclude",
+		Level:    doctorLevelWarn,
+		Message:  fmt.Sprintf("managed info/exclude block is out of sync with this project's links (gitExclude=%t)", enabled),
+	})
+	if d.fix {
+		fixOverride := projectOverride
+		if d.gitExcludeOverride != nil {
+			fixOverride = d.gitExcludeOverride
+		}
+		if err := syncProjectGitExclude(cfg.ProjectRoot, targets, fixOverride, globalGitExcludeEnabled(), false, d.gitExcludeOverride); err != nil {
+			scope.Checks = append(scope.Checks, doctorCheck{
+				Category: "git-exclude",
+				Level:    doctorLevelError,
+				Message:  fmt.Sprintf("could not refresh info/exclude: %v", err),
+			})
+			return
+		}
+		// L1: a successful repair reports exactly one entry — OK (Fixed:
+		// true) — never a preceding WARN for the same defect.
+		scope.Checks = scope.Checks[:len(scope.Checks)-1]
+		scope.Checks = append(scope.Checks, doctorCheck{
+			Category: "git-exclude",
+			Level:    doctorLevelOK,
+			Message:  "refreshed managed info/exclude block",
+			Fixed:    true,
+		})
+	}
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// checkProjectLinksMultiTarget runs the single-target link checks once per
+// configured target of a project. For v1 records and single-target projects
+// it delegates unchanged; for schemaVersion >= 2 records each target's
+// declarations (links + subscribed groups) are checked against that target's
+// lock so the second target is never misreported as undeclared residue.
+func (d *doctorRunner) checkProjectLinksMultiTarget(cfg Config, locks projectLocks, scope *doctorProjectScope, statePath string) {
+	// High-2/High-3: the same pre-lock alias guard apply runs — the external
+	// --config may not live inside an affected link target of ANY target root
+	// (nor inside any project target directory). A config that does cannot be
+	// diagnosed as an overlay at all.
+	if aliasErr := d.externalConfigAliasError(cfg, statePath, locks); aliasErr != nil {
+		scope.Checks = append(scope.Checks, doctorCheck{
+			Category: "project-links",
+			Level:    doctorLevelError,
+			Message:  aliasErr.Error(),
+		})
+		return
+	}
+	overlayActive := strings.TrimSpace(d.externalConfigPath) != ""
+	var view projectViewState
+	haveView := false
+	stateView, stateViewErr := readProjectConfigView(statePath)
+	if !overlayActive {
+		if stateViewErr == nil && stateView.SchemaVersion >= 2 {
+			view = stateView
+			haveView = true
+		}
+	}
+	var extView projectViewState
+	haveExtView := false
+	if overlayActive {
+		if _, v, isV2, extErr := readExternalOverlay(d.externalConfigPath); extErr == nil && isV2 {
+			extView = v
+			haveExtView = true
+		}
+	}
+	targets := []string{}
+	if cfg.TargetRoot != "" && filepath.Clean(cfg.TargetRoot) != "." {
+		targets = append(targets, cfg.TargetRoot)
+	}
+	if haveView {
+		targets = viewTargetsSorted(view)
+	}
+	if overlayActive {
+		switch {
+		case haveExtView:
+			targets = viewTargetsSorted(extView)
+		case len(cfg.TargetRoots) > 0:
+			targets = append([]string(nil), cfg.TargetRoots...)
+		}
+	}
+	stateClaimed := []string(nil)
+	if overlayActive && stateViewErr == nil {
+		stateClaimed = viewTargetsSorted(stateView)
+		if stateView.SchemaVersion < schemaVersion2 && len(cfg.TargetRoots) == 1 {
+			stateClaimed = mergeTargetRoots(stateClaimed, cfg.TargetRoots)
+		}
+	}
+	if len(targets) == 0 {
+		targets = []string{cfg.TargetRoot}
+	}
+	overlayOpts := Options{
+		ConfigPath:         d.externalConfigPath,
+		GitExcludeOverride: d.gitExcludeOverride,
+	}
+	claimedRoots := make([]string, 0, len(targets))
+	for _, targetRoot := range targets {
+		targetCfg := cfg
+		targetCfg.TargetRoot = targetRoot
+		if overlayActive {
+			if scoped, err := resolveOverlayTargetConfig(overlayOpts, statePath, targetRoot); err == nil {
+				targetCfg = scoped
+				if strings.TrimSpace(targetCfg.ProjectRoot) == "" {
+					targetCfg.ProjectRoot = cfg.ProjectRoot
+				}
+			}
+		} else if haveView {
+			if own, ok := configForViewTarget(view, targetRoot); ok {
+				targetCfg.Links = own.Links
+				targetCfg.SkillGroups = own.SkillGroups
+				if strings.TrimSpace(own.SourceRoot) != "" {
+					targetCfg.SourceRoot = own.SourceRoot
+				}
+			}
+		} else if stateViewErr == nil {
+			if own, ok := configForViewTarget(stateView, targetRoot); ok {
+				targetCfg.Links = own.Links
+				targetCfg.SkillGroups = own.SkillGroups
+				if strings.TrimSpace(own.SourceRoot) != "" {
+					targetCfg.SourceRoot = own.SourceRoot
+				}
+			}
+		}
+		_ = d.checkProjectLinks(targetCfg, locks.forTarget(cfg.ProjectRoot, targetRoot), scope)
+		claimedRoots = append(claimedRoots, targetRoot)
+	}
+	claimedRoots = append(claimedRoots, stateClaimed...)
+	if orphans := orphanTargetLocks(locks, cfg.ProjectRoot, claimedRoots); len(orphans.order) > 0 {
+		sweepCfg := cfg
+		sweepCfg.Links = nil
+		sweepCfg.SkillGroups = nil
+		_ = d.checkProjectLinks(sweepCfg, orphans, scope)
+	}
+}
+
+// orphanTargetLocks returns the subset of locks whose target roots are not
+// claimed by any of the configured target roots (CWD-independent matching).
+func orphanTargetLocks(locks projectLocks, projectRoot string, claimed []string) projectLocks {
+	out := projectLocks{order: []string{}, byTarget: map[string]Lock{}, totalEntries: 0}
+	for _, key := range locks.order {
+		claimedHere := false
+		for _, targetRoot := range claimed {
+			requested, err := resolveTargetRootForProject(projectRoot, targetRoot)
+			if err != nil {
+				requested = targetRoot
+			}
+			if sameTargetPath(key, requested) {
+				claimedHere = true
+				break
+			}
+		}
+		if !claimedHere {
+			lock := locks.byTarget[key]
+			out.order = append(out.order, key)
+			out.byTarget[key] = lock
+			out.totalEntries += len(lock.Entries)
+		}
+	}
+	return out
+}
+
+// externalConfigAliasError mirrors apply's pre-lock alias guard for doctor,
+// checking every diagnosed target root and every affected link target path.
+func (d *doctorRunner) externalConfigAliasError(cfg Config, statePath string, locks projectLocks) error {
+	if strings.TrimSpace(d.externalConfigPath) == "" {
+		return nil
+	}
+	explicitPath := strings.TrimSpace(expandVars(d.externalConfigPath))
+	if err := ensureExternalConfigOutsideEveryTarget(Options{ConfigPath: d.externalConfigPath}); err != nil {
+		return err
+	}
+	affected, targetRoots, err := d.externalConfigAffected(cfg, statePath, locks)
+	if err != nil {
+		return err
+	}
+	canonConfig, canonErr := canonicalLinkPath(explicitPath)
+	var canonReal string
+	hasCanonReal := false
+	if realConfig, realErr := filepath.EvalSymlinks(explicitPath); realErr == nil {
+		if cr, crErr := canonicalLinkPath(realConfig); crErr == nil {
+			canonReal = cr
+			hasCanonReal = true
+		}
+	}
+	for _, tr := range targetRoots {
+		resolved := tr
+		if strings.TrimSpace(cfg.ProjectRoot) != "" && !filepath.IsAbs(tr) {
+			if r, rErr := resolveTargetRootForProject(cfg.ProjectRoot, tr); rErr == nil {
+				resolved = r
+			} else {
+				resolved = filepath.Join(cfg.ProjectRoot, tr)
+			}
+		}
+		if canonTarget, ctErr := canonicalLinkPath(resolved); ctErr == nil {
+			if canonErr == nil && pathsAliasOrContain(canonConfig, canonTarget) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, tr)
+			}
+			if hasCanonReal && pathsAliasOrContain(canonReal, canonTarget) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, tr)
+			}
+		}
+	}
+	if err := ensureExternalConfigNotAliasingTargets(d.externalConfigPath, affected); err != nil {
+		return err
+	}
+	for _, affectedPath := range affected {
+		canonAffected, caErr := canonicalLinkPath(affectedPath)
+		if caErr != nil {
+			continue
+		}
+		if canonErr == nil && pathsAliasOrContain(canonConfig, canonAffected) {
+			return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, affectedPath)
+		}
+		if hasCanonReal && pathsAliasOrContain(canonReal, canonAffected) {
+			return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, affectedPath)
+		}
+		if configReachableWithinTarget(explicitPath, canonAffected) {
+			return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, affectedPath)
+		}
+	}
+	return nil
+}
+
+// externalConfigAffected returns all affected link target paths (and lock
+// paths) across EVERY target diagnosed by the external --config overlay.
+func (d *doctorRunner) externalConfigAffected(cfg Config, statePath string, locks projectLocks) ([]string, []string, error) {
+	targets := []string{}
+	if _, extView, isV2, extErr := readExternalOverlay(d.externalConfigPath); extErr == nil && isV2 {
+		targets = viewTargetsSorted(extView)
+	} else if len(cfg.TargetRoots) > 0 {
+		targets = append([]string(nil), cfg.TargetRoots...)
+	}
+	if len(targets) == 0 && strings.TrimSpace(cfg.TargetRoot) != "" && filepath.Clean(cfg.TargetRoot) != "." {
+		targets = []string{cfg.TargetRoot}
+	}
+	if len(targets) == 0 {
+		targets = []string{defaultTargetRoot}
+	}
+
+	overlayOpts := Options{
+		ConfigPath:         d.externalConfigPath,
+		GitExcludeOverride: d.gitExcludeOverride,
+	}
+	var allAffected []string
+	for _, targetRoot := range targets {
+		scoped := cfg
+		scoped.TargetRoot = targetRoot
+		if resolvedCfg, err := resolveOverlayTargetConfig(overlayOpts, statePath, targetRoot); err == nil {
+			scoped = resolvedCfg
+			if strings.TrimSpace(scoped.ProjectRoot) == "" {
+				scoped.ProjectRoot = cfg.ProjectRoot
+			}
+		}
+		items, err := resolveConfiguredLinks(scoped)
+		if err != nil {
+			items = unresolvedLinkItems(scoped)
+		}
+		for i := range items {
+			if strings.TrimSpace(cfg.ProjectRoot) != "" && !filepath.IsAbs(items[i].Target) {
+				items[i].Target = filepath.Join(cfg.ProjectRoot, items[i].Target)
+			}
+			allAffected = append(allAffected, items[i].Target)
+		}
+		targetLocks := locks.forTarget(cfg.ProjectRoot, targetRoot)
+		for _, k := range targetLocks.order {
+			for _, e := range targetLocks.byTarget[k].Entries {
+				if strings.TrimSpace(e.Target) != "" {
+					allAffected = append(allAffected, e.Target)
+				}
+			}
+		}
+		if lf, lfErr := lockPath(targetRoot); lfErr == nil {
+			allAffected = append(allAffected, lf)
+		}
+	}
+	return allAffected, targets, nil
 }
 
 // checkProjectLinks compares declared links (config + subscribed groups)
@@ -1197,7 +1726,7 @@ func (d *doctorRunner) checkProjectLinks(cfg Config, locks projectLocks, scope *
 			})
 		}
 	}
-	groups, _, groupErr := readSkillGroupsIfExists()
+	store, _, groupErr := readSkillGroupStoreIfExists()
 	if groupErr != nil {
 		scope.Checks = append(scope.Checks, doctorCheck{
 			Category: "links",
@@ -1206,7 +1735,7 @@ func (d *doctorRunner) checkProjectLinks(cfg Config, locks projectLocks, scope *
 		})
 		return nil
 	}
-	declared, err := resolveLinksWithGroups(cfg, groups)
+	declared, err := resolveLinksWithGroupsStore(cfg, store)
 	if err != nil {
 		// A declared selector whose source is temporarily gone must not
 		// mask the per-entry checks below: degrade to the lock-only view
@@ -1244,7 +1773,7 @@ func (d *doctorRunner) checkProjectLinks(cfg Config, locks projectLocks, scope *
 	// undeclared residue after a transient library hiccup. When resolution
 	// fully succeeded this matcher is never consulted: declaredByKey is the
 	// single source of truth.
-	degradedSelectors := buildDegradedSelectorSets(cfg, groups)
+	degradedSelectors := buildDegradedSelectorSetsStore(cfg, store)
 	degradeActive := err != nil
 	lockedKeys := map[string]bool{}
 
@@ -1567,7 +2096,7 @@ func (d *doctorRunner) checkLockResidue(cfg Config, locks projectLocks, declared
 // full link resolution degraded, so a skills selector can never rescue an
 // agents or commands entry and undeclared entries under a different target
 // root stay residue.
-func buildDegradedSelectorSets(cfg Config, groups map[string][]string) degradedSelectorSets {
+func buildDegradedSelectorSetsStore(cfg Config, store *skillGroupStore) degradedSelectorSets {
 	sets := degradedSelectorSets{
 		exact:    map[string]map[string]bool{},
 		prefixes: map[string][]string{},
@@ -1619,12 +2148,19 @@ func buildDegradedSelectorSets(cfg Config, groups map[string][]string) degradedS
 		// protected from --fix residue removal even though no selectors
 		// can be expanded for the missing definition.
 		sets.groups[groupName] = true
-		selectors, ok := groups[groupName]
+		if store == nil {
+			continue
+		}
+		kinds, ok := store.groups[groupName]
 		if !ok {
 			continue
 		}
-		for _, sel := range selectors {
-			add("skills", sel)
+		// P2: expand every kind of the group, not only skills, so degraded
+		// resolution still protects rules/agents/commands/custom members.
+		for _, kind := range kinds.kindNames() {
+			for _, sel := range kinds.get(kind) {
+				add(kind, sel)
+			}
 		}
 	}
 	return sets
@@ -1668,13 +2204,15 @@ func (d *doctorRunner) degradedEntryDeclared(entry LockEntry, cfg Config, entryT
 			return true
 		}
 	}
-	// Subscribed skill groups only rescue skills entries carrying that
-	// group in their ownership chain. Checked after (not short-circuited
-	// by) the exact/prefix buckets: a project subscribed only through
-	// skillGroups whose definition vanished from skill-groups.json still
-	// owns entries carrying the missing group in OwnerGroups, and those
-	// entries must not be dropped as undeclared residue by --fix.
-	if entry.Kind == "skills" && len(sets.groups) > 0 {
+	// Subscribed skill groups rescue entries of ANY kind carrying that
+	// group in their ownership chain (P2 multi-kind: rules/agents/commands
+	// and custom kinds get the same fail-closed protection as skills).
+	// Checked after (not short-circuited by) the exact/prefix buckets: a
+	// project subscribed only through skillGroups whose definition vanished
+	// from skill-groups.json still owns entries carrying the missing group
+	// in OwnerGroups, and those entries must not be dropped as undeclared
+	// residue by --fix.
+	if len(sets.groups) > 0 {
 		for _, owner := range entry.OwnerGroups {
 			if sets.groups[owner] {
 				return true

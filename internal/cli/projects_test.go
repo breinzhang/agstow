@@ -515,10 +515,11 @@ func TestPruneProjectStateDirZombieResurrectionGuard(t *testing.T) {
 	close(release)
 	// On heavily loaded -race runs the lock file can be unlinked in the
 	// tiny window while prune is opening it, which darwin surfaces as a
-	// transient "invalid argument" open error. That is the benign open
-	// race, not a logic failure: retry once on it.
+	// transient "invalid argument" or ENOENT open error depending on the
+	// exact interleaving. That is the benign open race, not a logic
+	// failure: retry once on either.
 	removed, err := pruneProjectStateDir(stateDir)
-	if err != nil && strings.Contains(err.Error(), "invalid argument") {
+	if err != nil && (strings.Contains(err.Error(), "invalid argument") || strings.Contains(err.Error(), "no such file or directory")) {
 		mkdirTestDir(t, stateDir)
 		writeFileContent(t, filepath.Join(stateDir, configFileName), `{"projectRoot": "`+root+`", "targetRoot": ".claude"}`+"\n")
 		removed, err = pruneProjectStateDir(stateDir)

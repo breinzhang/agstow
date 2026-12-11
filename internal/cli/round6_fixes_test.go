@@ -63,9 +63,18 @@ func TestLeafCaseAliasSingleLockEntryWithoutDereferencingSymlink(t *testing.T) {
 		if filepath.Base(canonLower) != "Item.md" {
 			t.Fatalf("expected on-disk leaf casing Item.md, got %q", canonLower)
 		}
-		// Must NOT dereference symlink to source root!
-		if strings.Contains(canonLower, filepath.Base(src)) {
-			t.Fatalf("canonicalLinkPath dereferenced leaf symlink into source: %q", canonLower)
+		// Must NOT dereference symlink to source root! proj and src live in
+		// separate temp roots, so escaping proj means the leaf symlink was
+		// dereferenced. (A bare substring check on the source dir name is
+		// flaky: numeric t.TempDir() suffixes can collide, e.g. "002".)
+		// canonicalLinkPath resolves /var -> /private/var on macOS, so the
+		// project root must go through the same canonicalization first.
+		projCanon, canonErr := canonicalTargetRootPath(proj)
+		if canonErr != nil {
+			t.Fatalf("canonicalTargetRootPath(proj) failed: %v", canonErr)
+		}
+		if rel, relErr := filepath.Rel(projCanon, canonLower); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			t.Fatalf("canonicalLinkPath dereferenced leaf symlink into source: %q (proj: %q)", canonLower, projCanon)
 		}
 
 		// Re-linking with lowercase spelling must reuse the single lock entry

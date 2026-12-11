@@ -313,11 +313,34 @@ func TestDoctorFixProtectsMultiLevelCategoryOnDegrade(t *testing.T) {
 		TargetRoot  string              `json:"targetRoot,omitempty"`
 		Proxy       string              `json:"proxy,omitempty"`
 		Links       map[string][]string `json:"links,omitempty"`
+		Targets     map[string]struct {
+			SkillGroups []string            `json:"skillGroups,omitempty"`
+			Links       map[string][]string `json:"links,omitempty"`
+		} `json:"targets,omitempty"`
 	}
 	if err := json.Unmarshal(data, &rec); err != nil {
 		t.Fatalf("registered project config is not valid JSON: %v", err)
 	}
-	rec.Links["skills"] = []string{"team/frontend", "broken/gone"}
+	if rec.Targets != nil {
+		for key, tgt := range rec.Targets {
+			if tgt.Links == nil {
+				tgt.Links = map[string][]string{}
+			} else {
+				tgt.Links = map[string][]string{}
+				for k, v := range rec.Targets[key].Links {
+					tgt.Links[k] = v
+				}
+			}
+			tgt.Links["skills"] = []string{"team/frontend", "broken/gone"}
+			rec.Targets[key] = tgt
+		}
+	} else {
+		rec.Links = map[string][]string{}
+		if rec.Links == nil {
+			rec.Links = map[string][]string{}
+		}
+		rec.Links["skills"] = []string{"team/frontend", "broken/gone"}
+	}
 	out, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		t.Fatal(err)

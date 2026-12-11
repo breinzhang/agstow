@@ -1,5 +1,7 @@
 {
   "sourceRoot": "/path/to/my-agent-library",
   "targetRoot": ".claude",
+  "defaultTargets": [".claude", ".agents"],
+  "gitExclude": false,
   "foreignSkills": []
 }

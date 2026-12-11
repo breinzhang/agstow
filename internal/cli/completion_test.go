@@ -751,15 +751,27 @@ func TestPowerShellRound2Fixes(t *testing.T) {
 		t.Fatal("powershell must not use the broken $elems.Count -le 2 gate")
 	}
 	// No unused $prev.
-	if strings.Contains(ps, "$prev") {
-		t.Fatal("powershell script must not compute an unused $prev")
+	if !strings.Contains(ps, "if ($prev -eq '--agent') {") {
+		t.Fatal("powershell must complete --agent preset names by previous token:\n" + ps)
+	}
+	if !strings.Contains(ps, "-and $prev -eq '--kind'") {
+		t.Fatal("powershell must complete group add/remove --kind kind names by previous token:\n" + ps)
+	}
+	if !strings.Contains(ps, "agstow-emit @('claude','agents','codex','cursor','gemini','copilot') $wordToComplete") {
+		t.Fatal("powershell --agent values must be the exact preset list:\n" + ps)
+	}
+	if !strings.Contains(ps, "agstow-emit @('skills','rules','agents','commands') $wordToComplete") {
+		t.Fatal("powershell --kind values must be the exact kind list:\n" + ps)
+	}
+	if strings.Contains(ps, "--agent','--git-exclude')") || strings.Contains(ps, "@('--dry-run','--agent'") {
+		t.Fatal("powershell sync branch must not advertise --agent (real FlagSet has none):\n" + ps)
 	}
 	// No duplicated help/version emission at top level.
 	if strings.Contains(ps, "@('help','version','completion')") {
 		t.Fatal("powershell top-level candidates must come from the single $commands list")
 	}
 	// sync branch must offer group candidates.
-	if !strings.Contains(ps, "{ $_ -eq 'sync' }") || !strings.Contains(ps, "agstow-emit ($groups + @('--dry-run'))") {
+	if !strings.Contains(ps, "{ $_ -eq 'sync' }") || !strings.Contains(ps, "agstow-emit ($groups + @('--dry-run'") {
 		t.Fatal("powershell sync branch must offer dynamic group candidates:\n" + ps)
 	}
 	// unimport branch must be separate and not advertise --force/--config/--src.
@@ -779,5 +791,350 @@ func TestPowerShellRound2Fixes(t *testing.T) {
 	}
 	if !strings.Contains(unimportBlock, "--target") || !strings.Contains(unimportBlock, "--dry-run") {
 		t.Fatalf("powershell unimport branch must offer --target/--dry-run:\n%s", unimportBlock)
+	}
+}
+
+// TestFishFunctionEndPairing pins item H8: every `function` in the generated
+// fish script has a matching `end` (the historical dangling
+// `function __agstow_groups` regression), and the static candidate helpers
+// emit one candidate per line via printf '%s\n'.
+func TestFishFunctionEndPairing(t *testing.T) {
+	fish, err := captureStdout(t, func() error { return cmdCompletion([]string{"fish"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	functions := 0
+	ends := 0
+	for _, line := range strings.Split(fish, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "function ") {
+			functions++
+		}
+		if trimmed == "end" {
+			ends++
+		}
+	}
+	if functions == 0 || functions != ends {
+		t.Fatalf("fish script must pair every function with an end (got %d functions, %d ends):\n%s", functions, ends, fish)
+	}
+	if strings.Contains(fish, "function __agstow_groups\n\n") || strings.Contains(fish, "function "+appName+"_groups\n\n") {
+		t.Fatal("fish script must not contain a dangling function header without a body")
+	}
+	if !strings.Contains(fish, "printf '%s\\n' claude agents codex cursor gemini copilot") {
+		t.Fatal("fish __agstow_agents must emit one preset per line via printf '%s\\n':\n" + fish)
+	}
+	if !strings.Contains(fish, "printf '%s\\n' skills rules agents commands") {
+		t.Fatal("fish __agstow_kind_names must emit one kind per line via printf '%s\\n':\n" + fish)
+	}
+	if strings.Contains(fish, "\techo claude") || strings.Contains(fish, "\techo skills") {
+		t.Fatal("fish static helpers must use printf with per-line format, not a single echo")
+	}
+}
+
+// TestBashCompletionSetU pins item H8: sourcing the bash completion with
+// `set -u` must not reference unbound variables (the historical
+// ${COMP_WORDS[2]} regression) when completing second-level containers.
+func TestBashCompletionSetU(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash completion behavior requires a POSIX shell")
+	}
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed; skipping bash behavior test")
+	}
+	bin := completionTestBinary(t)
+
+	home := t.TempDir()
+	setTestHome(t, home)
+	mkdirTestDir(t, filepath.Join(home, ".agstow"))
+	writeTestConfig(t, filepath.Join(home, ".agstow", configFileName), Config{SourceRoot: "/tmp/x"})
+
+	probe := filepath.Join(t.TempDir(), "probe.bash")
+	script := writeCompletionScript(t, t.TempDir(), "bash")
+	var buf bytes.Buffer
+	buf.WriteString("set -u\n")
+	buf.WriteString("source " + strconv.Quote(script) + "\n")
+	buf.WriteString("t() {\n")
+	buf.WriteString("  COMP_WORDS=(\"$@\")\n")
+	buf.WriteString("  COMP_CWORD=$(( ${#COMP_WORDS[@]} - 1 ))\n")
+	buf.WriteString("  COMPREPLY=()\n")
+	buf.WriteString("  _agstow\n")
+	buf.WriteString("  printf 'RESULT'\n")
+	buf.WriteString("  local w\n")
+	buf.WriteString("  for w in \"${COMPREPLY[@]}\"; do printf '\\t%s' \"$w\"; done\n")
+	buf.WriteString("  printf '\\n'\n")
+	buf.WriteString("}\n")
+	buf.WriteString("t \"$@\"\n")
+	writeFileContent(t, probe, buf.String())
+
+	runProbe := func(words ...string) {
+		t.Helper()
+		args := append([]string{probe}, words...)
+		cmd := exec.Command(bashPath, args...)
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash set -u probe %v failed: %v\n%s", words, err, out)
+		}
+	}
+	// Second-level containers read COMP_WORDS[2] — the classic unbound
+	// variable trap under set -u.
+	runProbe("agstow", "projects", "")
+	runProbe("agstow", "projects", "prune", "")
+	runProbe("agstow", "group", "")
+	runProbe("agstow", "remote", "")
+	runProbe("agstow", "remote", "add", "")
+	// sync must not advertise --agent anymore (real FlagSet has none).
+	cands := func(words ...string) []string {
+		t.Helper()
+		args := append([]string{probe}, words...)
+		cmd := exec.Command(bashPath, args...)
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash probe %v failed: %v\n%s", words, err, out)
+		}
+		line := strings.TrimSpace(string(out))
+		if !strings.HasPrefix(line, "RESULT") {
+			t.Fatalf("unexpected probe output: %q", line)
+		}
+		var cands []string
+		for _, c := range strings.Split(strings.TrimPrefix(line, "RESULT"), "\t") {
+			if c != "" {
+				cands = append(cands, c)
+			}
+		}
+		return cands
+	}
+	syncCands := cands("agstow", "sync", "")
+	for _, c := range syncCands {
+		if c == "--agent" {
+			t.Fatalf("bash sync candidates must not advertise --agent: %v", syncCands)
+		}
+	}
+	pruneCands := cands("agstow", "projects", "prune", "")
+	for _, c := range pruneCands {
+		if c == "--agent" || c == "--git-exclude" || c == "--no-git-exclude" {
+			t.Fatalf("bash projects prune candidates must not advertise %q (flags_dry split): %v", c, pruneCands)
+		}
+	}
+}
+
+// TestCompletionScriptsMatchRealFlagSets pins item H8: for every documented
+// command the four shells must advertise exactly the flags registered by the
+// real FlagSets (no invented flags, no missing flags). Static per-command
+// flag tables below are cross-checked against the actual cmd* functions in
+// this package; if a FlagSet changes, this test forces the completion
+// scripts to change in the same commit.
+func TestCompletionScriptsMatchRealFlagSets(t *testing.T) {
+	// Real FlagSets (single source of truth, mirrored from the cmd* funcs):
+	realFlags := map[string][]string{
+		"init":     {"src", "target", "agent", "git-exclude", "no-git-exclude", "proxy"},
+		"apply":    {"all", "prune", "src", "target", "config", "dry-run", "force", "agent", "git-exclude", "no-git-exclude"},
+		"import":   {"force", "dry-run", "config", "src", "target", "agent", "git-exclude", "no-git-exclude"},
+		"unimport": {"target", "agent", "dry-run", "git-exclude", "no-git-exclude"},
+		"sync":     {"dry-run", "git-exclude", "no-git-exclude"},
+		"link":     {"force", "dry-run", "config", "src", "target", "agent", "git-exclude", "no-git-exclude"},
+		"unlink":   {"all", "dry-run", "config", "src", "target", "agent", "git-exclude", "no-git-exclude"},
+		"status":   {"config", "target", "agent"},
+		"catalog":  {"query", "json", "src", "config"},
+		"projects": {"json"},
+		"doctor":   {"all-projects", "fix", "json", "config", "git-exclude", "no-git-exclude"},
+	}
+
+	bash, err := captureStdout(t, func() error { return cmdCompletion([]string{"bash"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	zsh, err := captureStdout(t, func() error { return cmdCompletion([]string{"zsh"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fish, err := captureStdout(t, func() error { return cmdCompletion([]string{"fish"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := captureStdout(t, func() error { return cmdCompletion([]string{"powershell"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shellHasFlag := map[string]func(cmdName, flag string) bool{
+		"bash": func(cmdName, f string) bool {
+			// Flags appear as "--flag" tokens inside the command's case arm
+			// (or in its local flags_<cmd> variable for shared arms).
+			armStart := strings.Index(bash, "\t\t"+cmdName+")")
+			if armStart < 0 {
+				armStart = strings.Index(bash, "\t\t"+cmdName+"|")
+			}
+			if armStart < 0 {
+				return false
+			}
+			armEnd := len(bash) - armStart
+			// Find the next two-tab boundary that is not a deeper
+			// three-tab body line ("\n\t\t\t..." contains "\n\t\t").
+			for pos := armStart + 1; pos < len(bash); {
+				next := strings.Index(bash[pos:], "\n\t\t")
+				if next < 0 {
+					break
+				}
+				at := pos + next
+				if at+3 < len(bash) && bash[at+3] == '\t' {
+					pos = at + 1
+					continue
+				}
+				armEnd = at - armStart
+				break
+			}
+			arm := bash[armStart : armStart+armEnd]
+			if strings.Contains(arm, "--"+f) {
+				return true
+			}
+			// Shared arms reference local flag bundles: resolve every
+			// $flags_* / $local-bundle reference inside the arm.
+			for _, tok := range strings.Fields(arm) {
+				tok = strings.Trim(tok, "\"'()[]")
+				if !strings.HasPrefix(tok, "$") || tok == "$cur" || tok == "$prev" || strings.HasPrefix(tok, "${") {
+					continue
+				}
+				name := strings.TrimPrefix(tok, "$")
+				if varStart := strings.Index(bash, "local "+name+"="); varStart >= 0 {
+					lineEnd := strings.Index(bash[varStart:], "\n")
+					if lineEnd < 0 {
+						lineEnd = len(bash) - varStart
+					}
+					if strings.Contains(bash[varStart:varStart+lineEnd], "--"+f) {
+						return true
+					}
+				}
+			}
+			return false
+		},
+		"zsh": func(cmdName, f string) bool {
+			// zsh arms are `--flag[...]` spec entries inside the case
+			// branch. The arm ends at the next four-tab line at the same
+			// nesting ("\n\t\t\t\t" also appears inside deeper
+			// five-tab spec lines, so require the next char to be a
+			// non-tab).
+			armStart := strings.Index(zsh, "\t\t\t\t"+cmdName+")")
+			if armStart < 0 {
+				armStart = strings.Index(zsh, "\t\t\t\t"+cmdName+"|")
+			}
+			if armStart < 0 {
+				return false
+			}
+			armEnd := len(zsh) - armStart
+			for pos := armStart + 1; pos < len(zsh); {
+				next := strings.Index(zsh[pos:], "\n\t\t\t\t")
+				if next < 0 {
+					break
+				}
+				at := pos + next
+				if at+5 < len(zsh) && zsh[at+5] == '\t' {
+					pos = at + 1
+					continue
+				}
+				armEnd = at - armStart
+				break
+			}
+			arm := zsh[armStart : armStart+armEnd]
+			return strings.Contains(arm, "--"+f)
+		},
+		"fish": func(cmdName, f string) bool {
+			for _, line := range strings.Split(fish, "\n") {
+				if strings.Contains(line, "__fish_seen_subcommand_from "+cmdName) && strings.Contains(line, "-l "+f+" ") {
+					return true
+				}
+				if strings.Contains(line, "__fish_seen_subcommand_from "+cmdName+" ") && strings.Contains(line, "-l "+f+" ") {
+					return true
+				}
+			}
+			return false
+		},
+		"powershell": func(cmdName, f string) bool {
+			// Find the switch branch for the command and check within it.
+			armStart := strings.Index(ps, "'"+cmdName+"' {")
+			if armStart < 0 {
+				armStart = strings.Index(ps, "{ $_ -eq '"+cmdName+"' } {")
+			}
+			if armStart < 0 {
+				armStart = strings.Index(ps, "in @('"+cmdName)
+			}
+			if armStart < 0 {
+				return false
+			}
+			armEnd := len(ps) - armStart
+			// The branch body is three-tab indented; the next two-tab
+			// line closes it ("\n\t\t" also occurs inside four-tab
+			// bodies, so require the following char to be non-tab).
+			for pos := armStart + 1; pos < len(ps); {
+				next := strings.Index(ps[pos:], "\n\t\t")
+				if next < 0 {
+					break
+				}
+				at := pos + next
+				if at+3 < len(ps) && ps[at+3] == '\t' {
+					pos = at + 1
+					continue
+				}
+				armEnd = at - armStart
+				break
+			}
+			arm := ps[armStart : armStart+armEnd]
+			return strings.Contains(arm, "'--"+f+"'")
+		},
+	}
+
+	// alias groups: completion arms cover these aliases together.
+	aliasOf := map[string]string{
+		"add": "link", "remove": "unlink", "rm": "unlink", "clean": "unlink",
+		"list": "status", "ls": "status", "browse": "catalog",
+	}
+	for cmdName, want := range realFlags {
+		lookup := cmdName
+		if a, ok := aliasOf[cmdName]; ok {
+			lookup = a
+		}
+		for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+			for _, f := range want {
+				if !shellHasFlag[shell](lookup, f) {
+					t.Fatalf("%s completion for %q must advertise --%s (real FlagSet has it)", shell, cmdName, f)
+				}
+			}
+		}
+	}
+
+	// Sync must not advertise --agent anywhere in any shell (real FlagSet
+	// dropped it).
+	for name, script := range map[string]string{"bash": bash, "zsh": zsh, "fish": fish, "powershell": ps} {
+		switch name {
+		case "bash":
+			if idx := strings.Index(script, "\t\tsync)"); idx >= 0 {
+				arm := script[idx : idx+400]
+				if strings.Contains(arm, "--agent") {
+					t.Fatal("bash sync arm must not advertise --agent")
+				}
+			}
+		case "zsh":
+			if idx := strings.Index(script, "\t\t\t\tsync)"); idx >= 0 {
+				arm := script[idx : idx+400]
+				if strings.Contains(arm, "--agent") {
+					t.Fatal("zsh sync arm must not advertise --agent")
+				}
+			}
+		case "fish":
+			for _, line := range strings.Split(script, "\n") {
+				if strings.Contains(line, "from sync") && strings.Contains(line, "-l agent") {
+					t.Fatalf("fish sync must not advertise --agent: %s", line)
+				}
+			}
+		case "powershell":
+			if idx := strings.Index(script, "{ $_ -eq 'sync' } {"); idx >= 0 {
+				arm := script[idx : idx+300]
+				if strings.Contains(arm, "'--agent'") {
+					t.Fatal("powershell sync branch must not advertise --agent")
+				}
+			}
+		}
 	}
 }

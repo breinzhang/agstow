@@ -41,41 +41,67 @@ func printLine(a ...interface{}) {
 }
 
 type Config struct {
-	ProjectRoot   string                   `json:"projectRoot,omitempty"`
-	SkillGroups   []string                 `json:"skillGroups,omitempty"`
-	SourceRoot    string                   `json:"sourceRoot,omitempty"`
-	TargetRoot    string                   `json:"targetRoot,omitempty"`
-	Proxy         string                   `json:"proxy,omitempty"`
-	Links         map[string][]string      `json:"links,omitempty"`
-	ForeignSkills []ForeignSkillRepository `json:"foreignSkills,omitempty"`
+	ProjectRoot    string                   `json:"projectRoot,omitempty"`
+	SkillGroups    []string                 `json:"skillGroups,omitempty"`
+	SourceRoot     string                   `json:"sourceRoot,omitempty"`
+	TargetRoot     string                   `json:"targetRoot,omitempty"`
+	Proxy          string                   `json:"proxy,omitempty"`
+	Links          map[string][]string      `json:"links,omitempty"`
+	ForeignSkills  []ForeignSkillRepository `json:"foreignSkills,omitempty"`
+	DefaultTargets []string                 `json:"defaultTargets,omitempty"`
+	GitExclude     *bool                    `json:"gitExclude,omitempty"`
+	// TargetRoots lists the configured target roots (P2 multi-target).
+	// For project configs this mirrors the v2 targets map keys; for
+	// global configs it mirrors defaultTargets. It is derived on read
+	// and never serialized directly (json:"-").
+	TargetRoots []string `json:"-"`
 }
 
 type projectConfigRecord struct {
-	ProjectRoot string              `json:"projectRoot,omitempty"`
-	SkillGroups []string            `json:"skillGroups,omitempty"`
-	SourceRoot  string              `json:"sourceRoot,omitempty"`
-	TargetRoot  string              `json:"targetRoot,omitempty"`
-	Proxy       string              `json:"proxy,omitempty"`
-	Links       map[string][]string `json:"links,omitempty"`
+	ProjectRoot   string                         `json:"projectRoot,omitempty"`
+	SkillGroups   []string                       `json:"skillGroups,omitempty"`
+	SourceRoot    string                         `json:"sourceRoot,omitempty"`
+	TargetRoot    string                         `json:"targetRoot,omitempty"`
+	Proxy         string                         `json:"proxy,omitempty"`
+	Links         map[string][]string            `json:"links,omitempty"`
+	GitExclude    *bool                          `json:"gitExclude,omitempty"`
+	SchemaVersion int                            `json:"schemaVersion,omitempty"`
+	Targets       map[string]projectTargetConfig `json:"targets,omitempty"`
 }
 
 type globalConfigRecord struct {
-	ProjectRoot   string                   `json:"projectRoot,omitempty"`
-	SkillGroups   []string                 `json:"skillGroups,omitempty"`
-	SourceRoot    string                   `json:"sourceRoot,omitempty"`
-	TargetRoot    string                   `json:"targetRoot,omitempty"`
-	Proxy         string                   `json:"proxy,omitempty"`
-	Links         map[string][]string      `json:"links,omitempty"`
-	ForeignSkills []ForeignSkillRepository `json:"foreignSkills"`
+	ProjectRoot    string                   `json:"projectRoot,omitempty"`
+	SkillGroups    []string                 `json:"skillGroups,omitempty"`
+	SourceRoot     string                   `json:"sourceRoot,omitempty"`
+	TargetRoot     string                   `json:"targetRoot,omitempty"`
+	Proxy          string                   `json:"proxy,omitempty"`
+	Links          map[string][]string      `json:"links,omitempty"`
+	ForeignSkills  []ForeignSkillRepository `json:"foreignSkills"`
+	DefaultTargets []string                 `json:"defaultTargets,omitempty"`
+	GitExclude     *bool                    `json:"gitExclude,omitempty"`
 }
 
 type Options struct {
 	SourceRoot string
 	TargetRoot string
-	ConfigPath string
-	DryRun     bool
-	Force      bool
-	Prune      bool
+	// TargetRoots is the resolved explicit CLI target set (--agent merged
+	// with --target); empty when the command did not select targets.
+	TargetRoots []string
+	ConfigPath  string
+	DryRun      bool
+	Force       bool
+	Prune       bool
+	Agents      []string
+	// GitExcludeOverride is the tri-state --git-exclude/--no-git-exclude
+	// override (nil = inherit global/project configuration).
+	GitExcludeOverride *bool
+	// gitExcludeInclude/gitExcludeOmit hold the raw flag pointers created
+	// by newCommonOptions so the conflict check can inspect both flags.
+	gitExcludeInclude *bool
+	gitExcludeOmit    *bool
+	// agentFlag points at the repeatable --agent flag value populated by
+	// fs.Parse (the slice header cannot be copied before Parse runs).
+	agentFlag *stringSliceFlag
 }
 
 type LinkItem struct {
@@ -156,7 +182,7 @@ func Main() {
 		printUsage()
 		return
 	case "version", "--version":
-		fmt.Println(appName + " v0.2.0")
+		fmt.Println(appName + " v0.3.0")
 		return
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
@@ -172,27 +198,27 @@ func printUsage() {
 	fmt.Printf(`%s - stow and link shared AI coding agent assets into project workspaces.
 
 Usage:
-  %[1]s init --src <library-src-root> [--target .claude] [--proxy <url>]
-  %[1]s apply [--all] [--config <path>] [--src <root>] [--target .claude] [--force] [--dry-run] [--prune]
-  %[1]s import [--config <path>] [--src <root>] [--target .claude] [--force] [--dry-run] <group>
-  %[1]s unimport [--target .claude] [--dry-run] <group>
-  %[1]s sync [--dry-run] <group>
-  %[1]s link [--config <path>] [--src <root>] [--target .claude] [--force] [--dry-run] <skills|kind|all> [name...]
-  %[1]s unlink [--config <path>] [--src <root>] [--target .claude] [--dry-run] <skills|kind|all> [--all] [name...]
-  %[1]s status|list|ls [--config <path>] [--target .claude]
+  %[1]s init --src <library-src-root> [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--proxy <url>]
+  %[1]s apply [--all] [--config <path>] [--src <root>] [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--force] [--dry-run] [--prune]
+  %[1]s import [--config <path>] [--src <root>] [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--force] [--dry-run] <group>
+  %[1]s unimport [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--dry-run] <group>
+  %[1]s sync [--dry-run] [--git-exclude|--no-git-exclude] <group>
+  %[1]s link [--config <path>] [--src <root>] [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--force] [--dry-run] <skills|kind|all> [name...]
+  %[1]s unlink [--config <path>] [--src <root>] [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--dry-run] <skills|kind|all> [--all] [name...]
+  %[1]s status|list|ls [--config <path>] [--target .claude | --agent <name>...]
   %[1]s catalog|browse [kind] [--query <keyword>] [--json] [--src <root>] [--config <path>]
   %[1]s projects [--json]
   %[1]s projects prune [--dry-run] [--json]
   %[1]s projects forget [<project-path>] [--dry-run] [--json]
-  %[1]s doctor [--all-projects] [--fix] [--json] [--config <path>]
+  %[1]s doctor [--all-projects] [--fix] [--json] [--git-exclude|--no-git-exclude] [--config <path>]
   %[1]s completion <bash|zsh|fish|powershell>
   %[1]s remote list|ls
   %[1]s remote add <repo-alias> [<git-url>] [--ref <ref>] --path <path> [--path <path>...] [--name <name>] [--sync]
   %[1]s remote remove|rm <repo-alias> [--path <path>]
   %[1]s group list|ls
   %[1]s group show <group>
-  %[1]s group add [--no-validate] <group> [selector...]
-  %[1]s group remove|rm <group> <selector...>
+  %[1]s group add [--kind <kind>] [--no-validate] <group> [selector...]
+  %[1]s group remove|rm [--kind <kind>] <group> <selector...>
   %[1]s group delete|del <group>
   %[1]s update remote-skills
 
@@ -202,6 +228,7 @@ Examples:
   %[1]s remote add acme https://github.com/example/skills.git --path "skills/*" --sync
   %[1]s update remote-skills
   %[1]s group add dev example/refactor third-party/acme/review
+  %[1]s group add --kind rules go-style go-style.md
   %[1]s import dev
   %[1]s sync --dry-run dev
   %[1]s unimport dev
@@ -212,10 +239,18 @@ Examples:
   %[1]s unlink skills example
   %[1]s apply --all
   %[1]s apply --config /path/to/agstow.json --prune
+  %[1]s link --agent claude,cursor skills example/refactor
+  %[1]s link --agent codex rules style-guide.md
 
 Notes:
+  - Agent presets map to target roots: claude -> .claude, agents/codex -> .agents,
+    cursor -> .cursor, gemini -> .gemini, copilot -> .github/copilot.
+  - --agent may repeat or take a comma-separated list; --agent and --target merge and dedupe.
+  - Without --target/--agent, apply/status/sync cover every target already configured for the project.
   - The target root defaults to .claude under the current working directory.
-  - Project metadata is stored centrally under ~/.agstow/projects/<sha256>/.
+  - Project metadata is stored centrally under ~/.agstow/projects/<sha256>/ (schema v2, per-target locks).
+  - --git-exclude/--no-git-exclude manage a dedicated block in <git-common-dir>/info/exclude
+    (git worktree aware); the global default comes from 'agstow init --git-exclude'.
   - A configured global proxy (http, https, socks5, socks5h) is injected only for remote-skills Git sync.
   - Skills are flattened: skills/example/<skill> or skills/team/frontend/<skill> -> .claude/skills/<skill>.
   - Other kinds are mapped directly: rules/x.md -> .claude/rules/x.md.
@@ -228,6 +263,10 @@ func cmdInit(args []string) error {
 	src := fs.String("src", "", "library src root, e.g. /path/to/agent-assets")
 	target := fs.String("target", defaultTargetRoot, "default target root")
 	proxy := fs.String("proxy", "", "proxy URL for remote-skills sync, e.g. http://127.0.0.1:8080")
+	var agents stringSliceFlag
+	fs.Var(&agents, "agent", "default agent(s), repeatable or comma-separated: claude, agents, codex, cursor, gemini, copilot")
+	gitExclude := fs.Bool("git-exclude", false, "manage linked targets via <gitdir>/info/exclude by default")
+	noGitExclude := fs.Bool("no-git-exclude", false, "disable default info/exclude management")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -235,11 +274,19 @@ func cmdInit(args []string) error {
 		return errors.New("--src is required")
 	}
 	proxyProvided := false
+	targetProvided := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "proxy" {
+		switch f.Name {
+		case "proxy":
 			proxyProvided = true
+		case "target":
+			targetProvided = true
 		}
 	})
+	gitOverride, err := parseGitExcludeFlags(*gitExclude, *noGitExclude)
+	if err != nil {
+		return err
+	}
 	normalizedProxy := ""
 	if proxyProvided {
 		var err error
@@ -252,7 +299,32 @@ func cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg := Config{SourceRoot: absSrc, TargetRoot: filepath.Clean(expandVars(*target))}
+	// P2/H4: --agent and --target MERGE (dedup, agent presets expand first)
+	// instead of --agent discarding an explicit --target. Bare init keeps
+	// the historical single-target default (targetRoot=".claude") so
+	// existing installs stay byte-compatible.
+	defaultTargets, err := expandAgentFlag(agents.values)
+	if err != nil {
+		return err
+	}
+	cfg := Config{SourceRoot: absSrc, GitExclude: gitOverride}
+	// M3: bare init (no --agent/--target) keeps the historical single-target
+	// default (targetRoot=".claude", byte-compatible with existing
+	// installs); only --target/--agent produce DefaultTargets. Clean(expandVars(*target))
+	// is the bare-init projection that lands in the global config record
+	// (writeGlobalConfigFile); the re-init branch below recomputes the
+	// cleaned target itself instead of reading it back from cfg.
+	cfg.TargetRoot = filepath.Clean(expandVars(*target))
+	if targetProvided {
+		cleanedTarget := filepath.Clean(expandVars(*target))
+		if cleanedTarget == "." || cleanedTarget == "" {
+			cleanedTarget = defaultTargetRoot
+		}
+		defaultTargets = mergeTargetRoots(defaultTargets, []string{cleanedTarget})
+	}
+	if len(defaultTargets) > 0 {
+		cfg.DefaultTargets = defaultTargets
+	}
 	if err := validateSourceRoot(cfg.SourceRoot); err != nil {
 		return err
 	}
@@ -265,11 +337,27 @@ func cmdInit(args []string) error {
 			return err
 		} else if ok {
 			existing.SourceRoot = cfg.SourceRoot
-			existing.TargetRoot = cfg.TargetRoot
+			if len(cfg.DefaultTargets) > 0 {
+				existing.DefaultTargets = cfg.DefaultTargets
+				existing.TargetRoot = ""
+			} else if targetProvided {
+				// M3: with --agent absent and only --target given, the cleaned
+				// target becomes the legacy single default (TargetRoot). Bare
+				// init keeps whatever targets the existing config already had.
+				cleanedTarget := filepath.Clean(expandVars(*target))
+				if cleanedTarget == "." || cleanedTarget == "" {
+					cleanedTarget = defaultTargetRoot
+				}
+				existing.TargetRoot = cleanedTarget
+				existing.DefaultTargets = nil
+			}
 			cfg = existing
 		}
 		if proxyProvided {
 			cfg.Proxy = normalizedProxy
+		}
+		if gitOverride != nil {
+			cfg.GitExclude = gitOverride
 		}
 		return writeGlobalConfigFile(p, cfg)
 	}); err != nil {
@@ -278,6 +366,10 @@ func cmdInit(args []string) error {
 	fmt.Println("wrote global config:", p)
 	return createDefaultSkillGroups()
 }
+
+// errPruneWithoutDeclarations rejects `apply --prune` over a project/config
+// that declares nothing: prune would delete every managed link instead.
+var errPruneWithoutDeclarations = errors.New("apply --prune requires links or skillGroups to be configured; nothing would be kept")
 
 func cmdApply(args []string) error {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
@@ -292,13 +384,43 @@ func cmdApply(args []string) error {
 	// rejected commands (external --config aliasing managed state/lock files or
 	// affected link targets, or bare `apply` on an unconfigured project) have
 	// zero side effects and do not even create ~/.agstow/projects/<id>/.state.lock.
-	// P0 cleanup: run the external --config safety preflight before any config
-	// read, even in --dry-run mode, so configs aliasing managed state are
-	// rejected with the unified alias error instead of a JSON parse error.
+	// P2: resolve the effective target selection once BEFORE the preflight so
+	// the preflight fan-out already sees the exact CLI-selected target set
+	// (--agent/--target) instead of a superset (Low-2). P0: the external
+	// --config safety preflight then runs before any config read, even in
+	// --dry-run mode, so configs aliasing managed state are rejected with the
+	// unified alias error instead of a JSON parse error.
+	explicitTargets, err := opts.resolveCommandTargets()
+	if err != nil {
+		return err
+	}
 	if err := preflightExternalConfigBeforeLock(*opts, false); err != nil {
 		return err
 	}
-	if !opts.DryRun {
+	gitOverride, err := opts.resolveGitExcludeOverride()
+	if err != nil {
+		return err
+	}
+	opts.GitExcludeOverride = gitOverride
+
+	// High-3: one unified pre-lock pass over EVERY affected target — the
+	// ~/.agstow tree/lock-path preflight plus, per target, every link target
+	// path this apply will create/modify/delete (prune unions the target's
+	// existing lock entries). Nothing is written until all targets pass.
+	// High-2: with an external --config, the whole order of the run is settled
+	// up front — `--prune` without any declarations (nothing to keep), the
+	// --all/unconfigured conflict, the alias guard, and only then the
+	// per-target resolution — so an aliasing overlay is rejected before any
+	// other diagnostic can mask it.
+	preflightAllTargets := func(preCfg Config) error {
+		return preflightExternalConfigForAllTargets(*opts, false, func(targetRoot string) ([]string, error) {
+			if opts.ConfigPath == "" {
+				return nil, nil
+			}
+			return overlayPerTargetApplyPaths(*opts, preCfg, targetRoot, *allFlag)
+		})
+	}
+	if !opts.DryRun && opts.ConfigPath == "" {
 		readOpts := *opts
 		readOpts.DryRun = true
 		preCfg, err := loadEffectiveConfig(readOpts)
@@ -306,35 +428,69 @@ func cmdApply(args []string) error {
 			return err
 		}
 		hasConfigured := !isEmptyLinks(preCfg.Links) || len(preCfg.SkillGroups) > 0
+		statePath, err := currentProjectConfigPath()
+		if err != nil {
+			return err
+		}
+		if configuredTargets := sortedConfiguredTargets(statePath); len(configuredTargets) > 0 {
+			hasConfigured = true
+		}
 		if !hasConfigured && !*allFlag {
 			return fmt.Errorf("no links or skill groups configured for this project; run `%s link ...`, `%s import <group>`, or `%s apply --all`", appName, appName, appName)
 		}
-		if opts.ConfigPath != "" {
-			if hasConfigured && *allFlag {
-				return fmt.Errorf("cannot use --all when links or skillGroups are already configured for this project")
+		if err := preflightAllTargets(preCfg); err != nil {
+			return err
+		}
+	} else if !opts.DryRun {
+		readOpts := *opts
+		readOpts.DryRun = true
+		preCfg, err := loadEffectiveConfig(readOpts)
+		if err != nil {
+			return err
+		}
+		preTargets, err := applyTargetRoots(*opts, preCfg, explicitTargets)
+		if err != nil {
+			return err
+		}
+		statePath, err := currentProjectConfigPath()
+		if err != nil {
+			return err
+		}
+		hasConfigured := false
+		for _, targetRoot := range preTargets {
+			tcfg, tErr := resolveOverlayTargetConfig(readOpts, statePath, targetRoot)
+			if tErr != nil {
+				return tErr
 			}
-			preResolveCfg := preCfg
-			if !hasConfigured {
-				kinds, err := allAvailableKinds(preResolveCfg)
-				if err != nil {
-					return err
-				}
-				preResolveCfg.Links = map[string][]string{}
-				for _, kind := range kinds {
-					preResolveCfg.Links[kind] = []string{"*"}
-				}
+			if !isEmptyLinks(tcfg.Links) || len(tcfg.SkillGroups) > 0 {
+				hasConfigured = true
+				break
 			}
-			preItems, err := resolveConfiguredLinks(preResolveCfg)
-			if err != nil {
-				return err
-			}
-			affected, err := applyAffectedTargets(preResolveCfg.TargetRoot, preItems, opts.Prune)
-			if err != nil {
-				return err
-			}
-			if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, affected); err != nil {
-				return err
-			}
+		}
+		if opts.Prune && !hasConfigured {
+			return errPruneWithoutDeclarations
+		}
+		if *allFlag && hasConfigured {
+			return fmt.Errorf("cannot use --all when links or skillGroups are already configured for this project")
+		}
+		// High-2/High-3: the overlay must live outside every affected link
+		// target of EVERY target root (the target's own lock path included),
+		// whatever that target declares — so an overlay hidden inside an
+		// undeclared sibling target is still rejected before the write.
+		guardErr := ensureOverlayItemsOutsideConfigTargets(*opts, func(targetRoot string) ([]string, error) {
+			return overlayPerTargetApplyPaths(*opts, preCfg, targetRoot, *allFlag)
+		})
+		if guardErr == nil {
+			guardErr = preflightAllTargets(preCfg)
+		}
+		// An unconfigured project yields no affected paths from the item
+		// resolution; its "no links or skill groups configured" rejection is
+		// still reported as such unless the alias guard already failed.
+		if guardErr != nil {
+			return guardErr
+		}
+		if !hasConfigured && !*allFlag {
+			return fmt.Errorf("no links or skill groups configured for this project; run `%s link ...`, `%s import <group>`, or `%s apply --all`", appName, appName, appName)
 		}
 	}
 
@@ -347,110 +503,61 @@ func cmdApply(args []string) error {
 		}
 		if opts.ConfigPath == "" {
 			if err := ensureCurrentProjectTargetCompatible(cfg.TargetRoot); err != nil {
-				return err
-			}
-		} else {
-			if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, cfg.TargetRoot); err != nil {
-				return err
+				// P2: native multi-target apply is allowed to address any
+				// target already registered in the project state view; the
+				// compatibility check only guards single-target drift.
+				statePath, stateErr := currentProjectConfigPath()
+				if stateErr != nil {
+					return stateErr
+				}
+				view, viewErr := readProjectConfigView(statePath)
+				if viewErr != nil {
+					return err
+				}
+				if !viewTargetCompatible(view, explicitTargets, cfg.TargetRoot) {
+					return err
+				}
 			}
 		}
-		hasConfigured := !isEmptyLinks(cfg.Links) || len(cfg.SkillGroups) > 0
-		if !hasConfigured {
-			if !*allFlag {
-				return fmt.Errorf("no links or skill groups configured for this project; run `%s link ...`, `%s import <group>`, or `%s apply --all`", appName, appName, appName)
-			}
-			kinds, err := allAvailableKinds(cfg)
-			if err != nil {
-				return err
-			}
-			cfg.Links = map[string][]string{}
-			for _, kind := range kinds {
-				cfg.Links[kind] = []string{"*"}
-			}
-		} else if *allFlag {
+		if *allFlag && projectHasAnyConfiguredDeclarations(cfg) {
 			return fmt.Errorf("cannot use --all when links or skillGroups are already configured for this project")
 		}
-		items, err := resolveConfiguredLinks(cfg)
+		targetRoots, err := applyTargetRoots(*opts, cfg, explicitTargets)
 		if err != nil {
 			return err
 		}
 		if opts.ConfigPath != "" {
-			// Overlay-only skill groups must NOT be persisted into LockEntry.OwnerGroups
-			// because central project agstow.json never subscribed to them. Likewise,
-			// if the overlay targets a different targetRoot than the project's persisted
-			// subscribed targetRoot, that target is not subscribed to managed.SkillGroups,
-			// so overlay group links there record OwnerGroups: nil and DirectOwner: true.
-			persistedCfg, managed, managedExists, err := loadPersistedProjectConfig()
-			if err != nil {
-				return err
-			}
-			var persistedGroupsForTarget []string
-			if managedExists && len(managed.SkillGroups) > 0 && sameTargetPath(persistedCfg.TargetRoot, cfg.TargetRoot) {
-				persistedGroupsForTarget = managed.SkillGroups
-			}
-			filterOverlayOnlyGroupOwnership(items, persistedGroupsForTarget)
-		}
-		opts.TargetRoot = cfg.TargetRoot
-		if opts.ConfigPath != "" {
-			affected, err := applyAffectedTargets(cfg.TargetRoot, items, opts.Prune)
-			if err != nil {
-				return err
-			}
-			if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, affected); err != nil {
-				return err
+			for _, targetRoot := range targetRoots {
+				if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, targetRoot); err != nil {
+					return err
+				}
 			}
 		}
-		if err := preflightLinkItems(items, *opts); err != nil {
+		// High-3 step 5: with the lock held, re-verify the alias guard against
+		// every target's FINAL resolved items before the first target writes
+		// anything.
+		if err := ensureExternalConfigNotAliasingAllTargets(*opts, targetRoots, func(targetRoot string) ([]string, error) {
+			paths, err := overlayPerTargetApplyPaths(*opts, cfg, targetRoot, *allFlag)
+			if err != nil {
+				return nil, err
+			}
+			return paths, nil
+		}); err != nil {
 			return err
 		}
-		if opts.Prune {
-			if err := preflightPrune(cfg.TargetRoot, linkTargetSet(items)); err != nil {
+		for _, targetRoot := range targetRoots {
+			if err := applyTargetRoot(*opts, cfg, targetRoot, *allFlag); err != nil {
 				return err
 			}
 		}
-		if opts.DryRun {
-			linkedTargets, err := linkItemsDryRun(items, *opts)
-			if err != nil {
-				return err
-			}
-			if opts.Prune {
-				return pruneNotInSet(cfg.TargetRoot, linkedTargets, true)
-			}
-			return nil
+		projectRoot := "."
+		if cfg.ProjectRoot != "" {
+			projectRoot = cfg.ProjectRoot
 		}
-
-		priorLockSnap, err := snapshotLockFile(cfg.TargetRoot)
-		if err != nil {
-			return err
+		if cwdAbs, cwdErr := filepath.Abs(projectRoot); cwdErr == nil {
+			projectRoot = cwdAbs
 		}
-		lock, err := readLock(cfg.TargetRoot)
-		if err != nil {
-			return err
-		}
-		opLog := &linkOpLog{}
-		linkedTargets, err := applyLinksToLock(items, *opts, &lock, opLog, ownershipRefreshKeepDirect)
-		if err != nil {
-			rbErr := opLog.rollback()
-			return errors.Join(err, rbErr)
-		}
-		if opts.Prune {
-			if err := pruneLockTargetsWithLog(cfg.TargetRoot, &lock, linkedTargets, opLog); err != nil {
-				rbErr := opLog.rollback()
-				return errors.Join(err, rbErr)
-			}
-		}
-		if len(items) > 0 || opts.Prune {
-			if err := writeLock(cfg.TargetRoot, lock); err != nil {
-				rbErr := opLog.rollback()
-				return errors.Join(err, rbErr)
-			}
-		}
-		if err := recordCurrentProjectRoot(); err != nil {
-			lockRbErr := restoreLockSnapshot(priorLockSnap)
-			linkRbErr := opLog.rollback()
-			return errors.Join(err, lockRbErr, linkRbErr)
-		}
-		return opLog.commit()
+		return applyGitExcludeAfter(*opts, projectRoot, targetRoots)
 	}
 
 	if opts.DryRun {
@@ -461,6 +568,516 @@ func cmdApply(args []string) error {
 		return err
 	}
 	return withProjectStateLock(cwd, run)
+}
+
+// appendLinksMap appends names to cfg.Links[kind] without duplicates.
+func appendLinksMap(links map[string][]string, kind string, names []string) map[string][]string {
+	if links == nil {
+		links = map[string][]string{}
+	}
+	links[kind] = appendUnique(links[kind], names...)
+	return links
+}
+
+// linkTargetRoot picks the target root for a single-target write command.
+// Explicit --agent/--target wins; otherwise the effective single target is
+// used (first registered project target, global default, or .claude).
+func linkTargetRoot(opts Options, cfg Config, explicitTargets []string) (string, error) {
+	if len(explicitTargets) > 0 {
+		roots := mergeTargetRoots(explicitTargets)
+		if len(roots) > 0 {
+			return roots[0], nil
+		}
+	}
+	return cfg.TargetRoot, nil
+}
+
+// explicitTargetRegistered reports whether every explicitly selected target
+// is already registered in the project state view (or is the default when
+// nothing is registered yet).
+func explicitTargetRegistered(explicitTargets []string, effectiveTarget string) bool {
+	if len(explicitTargets) == 0 {
+		return false
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return false
+	}
+	view, err := readProjectConfigView(statePath)
+	if err != nil {
+		return false
+	}
+	if len(view.Targets) == 0 {
+		return sameTargetPath(effectiveTarget, defaultTargetRoot)
+	}
+	for _, t := range explicitTargets {
+		if viewTarget(view, t) == nil && !sameTargetPath(t, effectiveTarget) {
+			return false
+		}
+	}
+	return true
+}
+
+// linkGitExcludeAfter refreshes the managed info/exclude block after a
+// successful link/unlink-style write. Dry runs never touch the file.
+func linkGitExcludeAfter(opts Options, targetRoot string, linkTargets []string) error {
+	if opts.ConfigPath != "" {
+		return nil
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return err
+	}
+	projectRoot, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	var projectOverride *bool
+	if cfg, ok, err := readConfigIfExists(statePath); err == nil && ok {
+		projectOverride = cfg.GitExclude
+	}
+	globalEnabled := globalGitExcludeEnabled()
+	if opts.GitExcludeOverride != nil {
+		globalEnabled = *opts.GitExcludeOverride
+	}
+	targets := mergeTargetRoots(linkTargets)
+	if len(targets) == 0 {
+		// No explicit --agent/--target on this command: scope the refresh to
+		// the effective target only, so entries belonging to other registered
+		// targets (possibly disabled separately) stay untouched.
+		targets = []string{targetRoot}
+	}
+	return syncProjectGitExclude(projectRoot, targets, projectOverride, globalEnabled, opts.DryRun, opts.GitExcludeOverride)
+}
+
+// linkSingleTarget performs the legacy single-target link body (lock write +
+// state declaration merge) for exactly one target root; the P2 fan-out calls
+// it once per selected target.
+func linkSingleTarget(opts Options, cfg Config, kind string, names []string, cliSource, targetRoot string) error {
+	targetCfg := cfg
+	targetCfg.TargetRoot = targetRoot
+	spec, items, err := resolveLinkCommandSpecAndItems(targetCfg, kind, names)
+	if err != nil {
+		return err
+	}
+	runOpts := opts
+	runOpts.TargetRoot = targetRoot
+	if opts.ConfigPath != "" {
+		if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, linkTargetsFromItems(items)); err != nil {
+			return err
+		}
+	}
+	if err := preflightLinkItems(items, runOpts); err != nil {
+		return err
+	}
+	if opts.DryRun {
+		_, err := linkItemsDryRun(items, runOpts)
+		return err
+	}
+	priorLockSnap, err := snapshotLockFile(targetRoot)
+	if err != nil {
+		return err
+	}
+	lock, err := readLock(targetRoot)
+	if err != nil {
+		return err
+	}
+	opLog := &linkOpLog{}
+	if _, err := applyLinksToLock(items, runOpts, &lock, opLog, ownershipMerge); err != nil {
+		rbErr := opLog.rollback()
+		return errors.Join(err, rbErr)
+	}
+	if len(items) > 0 {
+		if err := writeLock(targetRoot, lock); err != nil {
+			rbErr := opLog.rollback()
+			return errors.Join(err, rbErr)
+		}
+	}
+	if opts.ConfigPath != "" {
+		return opLog.commit()
+	}
+	configSourceRoot := ""
+	if cliSource != "" {
+		configSourceRoot = cfg.SourceRoot
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		lockRbErr := restoreLockSnapshot(priorLockSnap)
+		linkRbErr := opLog.rollback()
+		return errors.Join(err, lockRbErr, linkRbErr)
+	}
+	if err := mergeProjectConfigLinks(statePath, spec, configSourceRoot, targetRoot); err != nil {
+		lockRbErr := restoreLockSnapshot(priorLockSnap)
+		linkRbErr := opLog.rollback()
+		return errors.Join(err, lockRbErr, linkRbErr)
+	}
+	return opLog.commit()
+}
+
+// viewTargetCompatible reports whether the effective single target matches
+// the persisted single-target binding or is one of the v2 targets.
+func viewTargetCompatible(view projectViewState, explicitTargets []string, effectiveTarget string) bool {
+	if len(explicitTargets) > 0 {
+		for _, t := range explicitTargets {
+			if viewTarget(view, t) != nil || sameTargetPath(t, effectiveTarget) {
+				return true
+			}
+		}
+		return false
+	}
+	if viewTarget(view, effectiveTarget) != nil {
+		return true
+	}
+	return sameTargetPath(defaultTargetRoot, effectiveTarget) && len(view.Targets) == 1 && view.Targets[0].TargetRoot == defaultTargetRoot
+}
+
+// applyTargetRoots computes the target roots a single apply invocation
+// covers. Explicit --agent/--target win; otherwise all configured targets
+// of the project (v2) or the effective single target are used. Bare apply
+// on an unconfigured project errors before any write (handled by callers).
+func applyTargetRoots(opts Options, cfg Config, explicitTargets []string) ([]string, error) {
+	if len(explicitTargets) > 0 {
+		return mergeTargetRoots(explicitTargets), nil
+	}
+	if opts.ConfigPath != "" {
+		// H2b: an external v2 config must drive apply across ALL of its
+		// configured targets, not only the first one.
+		if len(cfg.TargetRoots) > 0 {
+			return mergeTargetRoots(cfg.TargetRoots), nil
+		}
+		return []string{cfg.TargetRoot}, nil
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	if configured := sortedConfiguredTargets(statePath); len(configured) > 0 {
+		return configured, nil
+	}
+	// H4: a fresh project (no registered targets) honors the global
+	// defaultTargets/targetRoot before falling back to .claude.
+	if defaults, defaultsErr := defaultTargetSelection(); defaultsErr != nil {
+		return nil, defaultsErr
+	} else if len(defaults) > 0 {
+		return defaults, nil
+	}
+	return []string{cfg.TargetRoot}, nil
+}
+
+// projectHasAnyConfiguredDeclarations reports whether the project state
+// view (or the effective config) carries any declarations for any target.
+func projectHasAnyConfiguredDeclarations(cfg Config) bool {
+	if !isEmptyLinks(cfg.Links) || len(cfg.SkillGroups) > 0 {
+		return true
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return false
+	}
+	view, err := readProjectConfigView(statePath)
+	if err != nil {
+		return false
+	}
+	for _, t := range view.Targets {
+		if !isEmptyLinks(t.Links) || len(t.SkillGroups) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// applyGitExcludeAfter refreshes the managed info/exclude block after a
+// successful (or dry-run-verified) apply. Dry runs never touch the file.
+func applyGitExcludeAfter(opts Options, projectRoot string, targetRoots []string) error {
+	if len(targetRoots) == 0 {
+		return nil
+	}
+	// M4: unified --config policy — external overlay runs never touch
+	// info/exclude (same contract as linkGitExcludeAfter).
+	if opts.ConfigPath != "" {
+		return nil
+	}
+	globalEnabled := globalGitExcludeEnabled()
+	override := opts.GitExcludeOverride
+	if override != nil {
+		globalEnabled = *override
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return err
+	}
+	var projectOverride *bool
+	if cfg, ok, err := readConfigIfExists(statePath); err == nil && ok {
+		projectOverride = cfg.GitExclude
+	}
+	return syncProjectGitExclude(projectRoot, targetRoots, projectOverride, globalEnabled, opts.DryRun, opts.GitExcludeOverride)
+}
+
+// applyTargetRoot performs the legacy single-target apply body for one
+// target root (v2 fan-out unit).
+// persistedSubscriptionForTarget reports the persisted SkillGroups that the
+// given target is subscribed to, read through the multi-target state view
+// (configForViewTarget). v1 records project onto their single bound target.
+func persistedSubscriptionForTarget(statePath, targetRoot string) []string {
+	view, err := readProjectConfigView(statePath)
+	if err != nil {
+		return nil
+	}
+	if t := viewTarget(view, targetRoot); t != nil {
+		return append([]string(nil), t.SkillGroups...)
+	}
+	return nil
+}
+
+func applyTargetRoot(opts Options, cfg Config, targetRoot string, allFlag bool) error {
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return err
+	}
+	var targetCfg Config
+	if opts.ConfigPath != "" {
+		// Unified 4-layer per-target external overlay merge: global baseline ->
+		// registered project metadata + THIS targetRoot's persisted view ->
+		// external overlay (v1 full or v2 matching target) -> CLI overrides.
+		targetCfg, err = resolveOverlayTargetConfig(opts, statePath, targetRoot)
+		if err != nil {
+			return err
+		}
+	} else {
+		// P2: never reuse the first-target projection for a sibling target.
+		// Start from the global baseline (SourceRoot, ForeignSkills, Proxy,
+		// GitExclude) and deep-copy this target's persisted view on top, so
+		// .agents and .claude can never bleed into each other.
+		baseCfg, baseErr := globalBaselineConfig()
+		if baseErr != nil {
+			return baseErr
+		}
+		targetCfg = baseCfg
+		targetCfg.TargetRoot = targetRoot
+		// Project/CLI-level scalars (source root, proxy, git-exclude) apply to
+		// every target; only per-target Links/SkillGroups stay target-scoped.
+		if cfg.SourceRoot != "" {
+			targetCfg.SourceRoot = cfg.SourceRoot
+		}
+		if len(cfg.ForeignSkills) > 0 {
+			targetCfg.ForeignSkills = append([]ForeignSkillRepository(nil), cfg.ForeignSkills...)
+		}
+		if cfg.Proxy != "" {
+			targetCfg.Proxy = cfg.Proxy
+		}
+		if cfg.GitExclude != nil {
+			gitEx := *cfg.GitExclude
+			targetCfg.GitExclude = &gitEx
+		}
+	}
+	hasConfigured := !isEmptyLinks(targetCfg.Links) || len(targetCfg.SkillGroups) > 0
+	view, viewErr := readProjectConfigView(statePath)
+	if viewErr == nil && opts.ConfigPath == "" {
+		if vt := viewTarget(view, targetRoot); vt != nil {
+			// merge persisted per-target declarations into the effective config
+			if len(vt.SkillGroups) > 0 {
+				targetCfg.SkillGroups = appendUnique(targetCfg.SkillGroups, vt.SkillGroups...)
+				hasConfigured = true
+			}
+			for kind, names := range vt.Links {
+				if len(names) > 0 {
+					targetCfg.Links = appendLinksMap(targetCfg.Links, kind, names)
+					hasConfigured = true
+				}
+			}
+		}
+	} else if viewErr != nil && !errors.Is(viewErr, os.ErrNotExist) && opts.ConfigPath == "" {
+		return viewErr
+	}
+	if !hasConfigured {
+		if !allFlag {
+			if len(opts.Agents) > 0 || opts.TargetRoot != "" {
+				return fmt.Errorf("no links or skill groups configured for target %q; run `%s link --target %s ...`, `%s import --target %s <group>`, or pass --all on an unconfigured project", targetRoot, appName, targetRoot, appName, targetRoot)
+			}
+			return fmt.Errorf("no links or skill groups configured for this project; run `%s link ...`, `%s import <group>`, or `%s apply --all`", appName, appName, appName)
+		}
+		kinds, err := allAvailableKinds(targetCfg)
+		if err != nil {
+			return err
+		}
+		targetCfg.Links = map[string][]string{}
+		for _, kind := range kinds {
+			targetCfg.Links[kind] = []string{"*"}
+		}
+	}
+	items, err := resolveConfiguredLinks(targetCfg)
+	if err != nil {
+		return err
+	}
+	if opts.ConfigPath != "" {
+		// Overlay-only skill groups must NOT be persisted into LockEntry.OwnerGroups
+		// because central project agstow.json never subscribed to them. H2c:
+		// subscription ownership is resolved PER TARGET via the persisted
+		// multi-target view — the old check compared only the first-target
+		// projection (persistedCfg.TargetRoot) and stripped OwnerGroups on
+		// every sibling target. An overlay re-link of an already group-owned
+		// target must also RE-ATTACH the persisted ownership before the
+		// refresh-mode lock write, otherwise ownershipRefreshKeepDirect
+		// demotes a subscribed link to direct ownership.
+		persistedGroupsForTarget := persistedSubscriptionForTarget(statePath, targetRoot)
+		reattachPersistedOwnership(items, targetRoot, persistedGroupsForTarget)
+		filterOverlayOnlyGroupOwnership(items, persistedGroupsForTarget)
+	}
+	opts.TargetRoot = targetRoot
+	if opts.ConfigPath != "" {
+		// High-3: the all-target alias guard runs post-lock in cmdApply via
+		// ensureExternalConfigNotAliasingAllTargets; this hook only surfaces
+		// prune lock-read errors before this target mutates anything.
+		if _, err := applyAffectedTargets(targetRoot, items, opts.Prune); err != nil {
+			return err
+		}
+	}
+	if err := preflightLinkItems(items, opts); err != nil {
+		return err
+	}
+	if opts.Prune {
+		if err := preflightPrune(targetRoot, linkTargetSet(items)); err != nil {
+			return err
+		}
+	}
+	if opts.DryRun {
+		linkedTargets, err := linkItemsDryRun(items, opts)
+		if err != nil {
+			return err
+		}
+		if opts.Prune {
+			return pruneNotInSet(targetRoot, linkedTargets, true)
+		}
+		return nil
+	}
+
+	priorLockSnap, err := snapshotLockFile(targetRoot)
+	if err != nil {
+		return err
+	}
+	lock, err := readLock(targetRoot)
+	if err != nil {
+		return err
+	}
+	opLog := &linkOpLog{}
+	linkedTargets, err := applyLinksToLock(items, opts, &lock, opLog, ownershipRefreshKeepDirect)
+	if err != nil {
+		rbErr := opLog.rollback()
+		return errors.Join(err, rbErr)
+	}
+	if opts.Prune {
+		if err := pruneLockTargetsWithLog(targetRoot, &lock, linkedTargets, opLog); err != nil {
+			rbErr := opLog.rollback()
+			return errors.Join(err, rbErr)
+		}
+	}
+	if len(items) > 0 || opts.Prune {
+		if err := writeLock(targetRoot, lock); err != nil {
+			rbErr := opLog.rollback()
+			return errors.Join(err, rbErr)
+		}
+	}
+	if err := recordCurrentProjectRoot(); err != nil {
+		lockRbErr := restoreLockSnapshot(priorLockSnap)
+		linkRbErr := opLog.rollback()
+		return errors.Join(err, lockRbErr, linkRbErr)
+	}
+	return opLog.commit()
+}
+
+// overlayPerTargetApplyItems resolves, for one target root of an external
+// --config apply run, exactly the item set applyTargetRoot will act on using
+// the unified 4-layer merge model, with --all expanding to */* kinds.
+func overlayPerTargetApplyItems(opts Options, _ Config, targetRoot string, allFlag bool) ([]LinkItem, error) {
+	if strings.TrimSpace(opts.ConfigPath) == "" {
+		return nil, nil
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	targetCfg, err := resolveOverlayTargetConfig(opts, statePath, targetRoot)
+	if err != nil {
+		return nil, err
+	}
+	return overlayApplyItems(opts, targetCfg, allFlag)
+}
+
+// overlayPerTargetApplyPaths is the affected-path view the alias guards use
+// for ONE target of an external --config apply run.
+func overlayPerTargetApplyPaths(opts Options, cfg Config, targetRoot string, allFlag bool) ([]string, error) {
+	items, err := overlayPerTargetApplyItems(opts, cfg, targetRoot, allFlag)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 && !allFlag && !opts.Prune {
+		return nil, nil
+	}
+	affected, err := applyAffectedTargets(targetRoot, items, opts.Prune)
+	if err != nil {
+		return nil, err
+	}
+	lockFile, lockErr := lockPath(targetRoot)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	return append(affected, lockFile), nil
+}
+
+// unresolvedLinkItems projects the config's declared names onto their
+// would-be target paths WITHOUT requiring the asset to exist. It backs the
+// alias guards, which care only about where a declaration would land: an
+// unresolvable asset is reported by the ordinary resolution step (doctor's
+// link diagnostics, apply's preflight), never as a guard failure.
+func unresolvedLinkItems(cfg Config) []LinkItem {
+	var items []LinkItem
+	kinds := make([]string, 0, len(cfg.Links))
+	for kind := range cfg.Links {
+		kinds = append(kinds, kind)
+	}
+	sort.Strings(kinds)
+	for _, kind := range kinds {
+		for _, name := range cfg.Links[kind] {
+			name = strings.TrimSpace(name)
+			if name == "" || name == "*" {
+				continue
+			}
+			base := filepath.Base(filepath.FromSlash(name))
+			if base == "" || base == "." || base == string(filepath.Separator) {
+				continue
+			}
+			item := LinkItem{Kind: kind, Name: base}
+			if kind == "skills" {
+				item.Target = filepath.Join(cfg.TargetRoot, "skills", base)
+			} else {
+				item.Target = filepath.Join(cfg.TargetRoot, kind, base)
+			}
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// overlayApplyItems resolves the item set one target of an external --config
+// apply run will write (declarations of targetCfg; --all expands to every
+// available kind). It returns (nil, nil) when that set is empty.
+func overlayApplyItems(opts Options, targetCfg Config, allFlag bool) ([]LinkItem, error) {
+	if !isEmptyLinks(targetCfg.Links) || len(targetCfg.SkillGroups) > 0 {
+		items, err := resolveConfiguredLinks(targetCfg)
+		return items, err
+	}
+	if !allFlag {
+		return nil, nil
+	}
+	kinds, err := allAvailableKinds(targetCfg)
+	if err != nil {
+		return nil, err
+	}
+	targetCfg.Links = map[string][]string{}
+	for _, kind := range kinds {
+		targetCfg.Links[kind] = []string{"*"}
+	}
+	return resolveConfiguredLinks(targetCfg)
 }
 
 func cmdLink(args []string) error {
@@ -477,80 +1094,88 @@ func cmdLink(args []string) error {
 	kind := normalizeKind(rest[0])
 	names := rest[1:]
 
+	explicitTargets, err := opts.resolveCommandTargets()
+	if err != nil {
+		return err
+	}
+	gitOverride, err := opts.resolveGitExcludeOverride()
+	if err != nil {
+		return err
+	}
+	opts.GitExcludeOverride = gitOverride
+
 	run := func() error {
 		cfg, err := loadEffectiveConfig(*opts)
 		if err != nil {
 			return err
 		}
+		targetRoot, err := linkTargetRoot(*opts, cfg, explicitTargets)
+		if err != nil {
+			return err
+		}
+		cfg.TargetRoot = targetRoot
 		if opts.ConfigPath == "" {
-			if err := ensureCurrentProjectTargetCompatible(cfg.TargetRoot); err != nil {
-				return err
+			if err := ensureCurrentProjectTargetCompatible(targetRoot); err != nil {
+				// P2: explicit multi-target selection is allowed when the
+				// target is already registered in the project view.
+				if !explicitTargetRegistered(explicitTargets, targetRoot) {
+					return err
+				}
 			}
 		} else {
-			if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, cfg.TargetRoot); err != nil {
+			if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, targetRoot); err != nil {
 				return err
 			}
 		}
-		spec, items, err := resolveLinkCommandSpecAndItems(cfg, kind, names)
-		if err != nil {
-			return err
-		}
-		opts.TargetRoot = cfg.TargetRoot
-		if opts.ConfigPath != "" {
-			if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, linkTargetsFromItems(items)); err != nil {
-				return err
+		opts.TargetRoot = targetRoot
+		// P2: an explicit multi-target selection fans the link out across
+		// every selected target; each target gets its own lock and its own
+		// declarations in the v2 project state.
+		linkTargets := explicitTargets
+		// H4: a fresh project (no registered targets, no explicit selection)
+		// honors the global defaultTargets/targetRoot before .claude.
+		if len(linkTargets) == 0 && opts.ConfigPath == "" {
+			statePath, spErr := currentProjectConfigPath()
+			if spErr == nil && len(sortedConfiguredTargets(statePath)) == 0 {
+				if defaults, derr := defaultTargetSelection(); derr == nil && len(defaults) > 0 {
+					linkTargets = defaults
+				}
 			}
 		}
-		if err := preflightLinkItems(items, *opts); err != nil {
+		// H2b: an external v2 config with no explicit --agent/--target fans
+		// out across its own target set, mirroring apply.
+		if len(linkTargets) == 0 && opts.ConfigPath != "" && len(cfg.TargetRoots) > 1 {
+			linkTargets = mergeTargetRoots(cfg.TargetRoots)
+		}
+		if len(linkTargets) == 0 {
+			linkTargets = []string{targetRoot}
+		}
+		// High-3 step 5: with the lock held, re-verify the alias guard against
+		// every target's final resolved items before the first target writes
+		// anything.
+		if err := ensureExternalConfigNotAliasingAllTargets(*opts, linkTargets, func(linkTarget string) ([]string, error) {
+			targetCfg := cfg
+			targetCfg.TargetRoot = linkTarget
+			_, items, err := resolveLinkCommandSpecAndItems(targetCfg, kind, names)
+			if err != nil {
+				return nil, err
+			}
+			return linkTargetsFromItems(items), nil
+		}); err != nil {
 			return err
 		}
-		if opts.DryRun {
-			_, err := linkItemsDryRun(items, *opts)
-			return err
-		}
-		priorLockSnap, err := snapshotLockFile(cfg.TargetRoot)
-		if err != nil {
-			return err
-		}
-		lock, err := readLock(cfg.TargetRoot)
-		if err != nil {
-			return err
-		}
-		opLog := &linkOpLog{}
-		if _, err := applyLinksToLock(items, *opts, &lock, opLog, ownershipMerge); err != nil {
-			rbErr := opLog.rollback()
-			return errors.Join(err, rbErr)
-		}
-		if len(items) > 0 {
-			if err := writeLock(cfg.TargetRoot, lock); err != nil {
-				rbErr := opLog.rollback()
-				return errors.Join(err, rbErr)
+		for _, linkTarget := range linkTargets {
+			if err := linkSingleTarget(*opts, cfg, kind, names, cliSource, linkTarget); err != nil {
+				return err
 			}
 		}
 		if opts.ConfigPath != "" {
 			if err := recordCurrentProjectRoot(); err != nil {
-				lockRbErr := restoreLockSnapshot(priorLockSnap)
-				linkRbErr := opLog.rollback()
-				return errors.Join(err, lockRbErr, linkRbErr)
+				return err
 			}
-			return opLog.commit()
+			return nil
 		}
-		configSourceRoot := ""
-		if cliSource != "" {
-			configSourceRoot = cfg.SourceRoot
-		}
-		statePath, err := currentProjectConfigPath()
-		if err != nil {
-			lockRbErr := restoreLockSnapshot(priorLockSnap)
-			linkRbErr := opLog.rollback()
-			return errors.Join(err, lockRbErr, linkRbErr)
-		}
-		if err := mergeProjectConfigLinks(statePath, spec, configSourceRoot, cfg.TargetRoot); err != nil {
-			lockRbErr := restoreLockSnapshot(priorLockSnap)
-			linkRbErr := opLog.rollback()
-			return errors.Join(err, lockRbErr, linkRbErr)
-		}
-		return opLog.commit()
+		return linkGitExcludeAfter(*opts, targetRoot, linkTargets)
 	}
 
 	// P0 cleanup: preflight external --config before reading it, even in
@@ -568,11 +1193,19 @@ func cmdLink(args []string) error {
 		if err != nil {
 			return err
 		}
-		_, preItems, err := resolveLinkCommandSpecAndItems(preCfg, kind, names)
-		if err != nil {
-			return err
-		}
-		if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, linkTargetsFromItems(preItems)); err != nil {
+		// High-3: one unified pre-lock pass over EVERY affected target — the
+		// ~/.agstow tree/lock-path preflight plus, per target, the link target
+		// paths this command will create/modify. Nothing is written (and no
+		// .state.lock is created) until all targets pass.
+		if err := preflightExternalConfigForAllTargets(*opts, false, func(targetRoot string) ([]string, error) {
+			targetCfg := preCfg
+			targetCfg.TargetRoot = targetRoot
+			_, items, err := resolveLinkCommandSpecAndItems(targetCfg, kind, names)
+			if err != nil {
+				return nil, err
+			}
+			return linkTargetsFromItems(items), nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -648,6 +1281,7 @@ func cmdUnlink(args []string) error {
 		"src":    true,
 		"target": true,
 		"config": true,
+		"agent":  true,
 	})
 	if err != nil {
 		return err
@@ -667,6 +1301,15 @@ func cmdUnlink(args []string) error {
 	if !*allFlag && len(names) == 0 {
 		return errors.New("missing name; use --all to remove all symlinks of this kind")
 	}
+	explicitTargets, err := opts.resolveCommandTargets()
+	if err != nil {
+		return err
+	}
+	gitOverride, err := opts.resolveGitExcludeOverride()
+	if err != nil {
+		return err
+	}
+	opts.GitExcludeOverride = gitOverride
 
 	run := func() error {
 		cfg, err := loadEffectiveConfig(*opts)
@@ -676,7 +1319,81 @@ func cmdUnlink(args []string) error {
 			}
 			cfg = Config{TargetRoot: pickTargetRoot(opts.TargetRoot, "")}
 		}
-		return unlinkItems(cfg, *opts, kind, names, *allFlag)
+		// P2: an explicit --agent/--target selection fans the unlink across
+		// every selected target; without one only the effective single
+		// target is consulted. Targets where nothing matches are skipped
+		// (when several targets were selected) and the match error only
+		// surfaces when no selected target held a matching link.
+		targets := mergeTargetRoots(explicitTargets)
+		if len(targets) == 0 {
+			targets = []string{cfg.TargetRoot}
+		}
+		// High-3 step 5: with the lock held, re-verify the alias guard against
+		// every target's final resolved deletion set before the first target
+		// deletes anything.
+		if opts.ConfigPath != "" {
+			var affected []string
+			for _, targetRoot := range targets {
+				preLock, err := readLock(targetRoot)
+				if err != nil {
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					return err
+				}
+				candidates, _, err := selectLockEntries(preLock, kind, names, *allFlag)
+				if err != nil {
+					return err
+				}
+				for _, e := range candidates {
+					affected = append(affected, e.Target)
+				}
+			}
+			if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, affected); err != nil {
+				return err
+			}
+		}
+		var matchErr error
+		acted := false
+		for _, targetRoot := range targets {
+			targetCfg := cfg
+			targetCfg.TargetRoot = targetRoot
+			if err := unlinkItems(targetCfg, *opts, kind, names, *allFlag); err != nil {
+				if len(targets) > 1 && strings.Contains(err.Error(), "no managed") {
+					matchErr = err
+					continue
+				}
+				return err
+			}
+			acted = true
+		}
+		if !acted && matchErr != nil {
+			return matchErr
+		}
+		// P2 (M4): refresh the managed info/exclude block after removals,
+		// covering the union of configured targets, this operation's targets,
+		// and every target that actually has a lock file — without swallowing
+		// refresh errors.
+		if opts.ConfigPath == "" && !opts.DryRun {
+			statePath, spErr := currentProjectConfigPath()
+			if spErr != nil {
+				return spErr
+			}
+			refresh := mergeTargetRoots(targets, sortedConfiguredTargets(statePath))
+			// L1: a failing lock-directory scan is surfaced, not silently
+			// swallowed — the refresh set would otherwise silently shrink.
+			lockTargets, ltErr := projectLockTargetRoots(statePath)
+			if ltErr != nil {
+				return ltErr
+			}
+			refresh = mergeTargetRoots(refresh, lockTargets)
+			projectRoot, prErr := os.Getwd()
+			if prErr != nil {
+				return prErr
+			}
+			return syncProjectGitExclude(projectRoot, refresh, gitExcludeOverrideForStatePath(statePath, opts.GitExcludeOverride), globalGitExcludeEnabled(), false, opts.GitExcludeOverride)
+		}
+		return nil
 	}
 
 	// P0 cleanup: preflight external --config before reading it, even in
@@ -688,31 +1405,35 @@ func cmdUnlink(args []string) error {
 		return run()
 	}
 	if opts.ConfigPath != "" {
-		readOpts := *opts
-		readOpts.DryRun = true
-		preCfg, err := loadEffectiveConfig(readOpts)
-		if err != nil {
-			if !errors.Is(err, errSourceRootNotConfigured) {
-				return err
+		// High-3: one unified pre-lock pass over EVERY affected target — the
+		// ~/.agstow tree/lock-path preflight plus, per target, the link
+		// target paths this unlink will delete (the target's lock entries
+		// matching the kind/selector). Nothing is deleted (and no .state.lock
+		// is created) until all targets pass. allowMissingSource mirrors the
+		// unlink contract (unlinks may run without a configured source root).
+		if err := preflightExternalConfigForAllTargets(*opts, true, func(targetRoot string) ([]string, error) {
+			preLock, err := readLock(targetRoot)
+			if err != nil {
+				// A fresh target has no lock file yet; nothing to delete there.
+				if errors.Is(err, os.ErrNotExist) {
+					return nil, nil
+				}
+				return nil, err
 			}
-			preCfg = Config{TargetRoot: pickTargetRoot(opts.TargetRoot, "")}
-		}
-		preLock, err := readLock(preCfg.TargetRoot)
-		if err != nil {
-			return err
-		}
-		preCandidates, _, err := selectLockEntries(preLock, kind, names, *allFlag)
-		if err != nil {
-			return err
-		}
-		if len(preCandidates) > 0 {
+			preCandidates, _, err := selectLockEntries(preLock, kind, names, *allFlag)
+			if err != nil {
+				return nil, err
+			}
+			if len(preCandidates) == 0 {
+				return nil, nil
+			}
 			targets := make([]string, 0, len(preCandidates))
 			for _, e := range preCandidates {
 				targets = append(targets, e.Target)
 			}
-			if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, targets); err != nil {
-				return err
-			}
+			return targets, nil
+		}); err != nil {
+			return err
 		}
 	}
 	cwd, err := os.Getwd()
@@ -728,8 +1449,39 @@ func cmdStatus(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	// Low-3: resolve the explicit --agent/--target selection BEFORE the
+	// external --config preflight, exactly like apply/link/unlink/import, so
+	// the preflight fan-out sees the CLI-selected target set — including the
+	// same pre-lock alias guard those commands run.
+	if _, err := opts.resolveCommandTargets(); err != nil {
+		return err
+	}
 	if opts.ConfigPath != "" {
+		// High-4: preflightExternalConfigBeforeLock runs FIRST so an external
+		// --config aliasing ~/.agstow/ (e.g. .state.lock) is rejected with the
+		// unified "must not alias" error before any JSON parse. status is
+		// strictly read-only and must never call resolveConfiguredLinks (which
+		// requires sourceRoot/sources to exist); it only checks lock files and
+		// existing lock entry targets.
 		if err := preflightExternalConfigBeforeLock(*opts, true); err != nil {
+			return err
+		}
+		if err := ensureOverlayItemsOutsideConfigTargets(*opts, func(targetRoot string) ([]string, error) {
+			lock, lockErr := readLock(targetRoot)
+			if lockErr != nil {
+				if errors.Is(lockErr, os.ErrNotExist) {
+					return nil, nil
+				}
+				return nil, lockErr
+			}
+			paths := make([]string, 0, len(lock.Entries))
+			for _, e := range lock.Entries {
+				if strings.TrimSpace(e.Target) != "" {
+					paths = append(paths, e.Target)
+				}
+			}
+			return paths, nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -740,10 +1492,64 @@ func cmdStatus(args []string) error {
 		}
 		cfg = Config{TargetRoot: pickTargetRoot(opts.TargetRoot, "")}
 	}
-	lock, err := readLock(cfg.TargetRoot)
+	// status is read-only: when no target was selected explicitly, show
+	// every configured/locked target of the project instead of only the
+	// effective single target.
+	targetRoots, err := statusTargetRoots(*opts, cfg)
 	if err != nil {
 		return err
 	}
+	for i, targetRoot := range targetRoots {
+		lock, err := readLock(targetRoot)
+		if err != nil {
+			return err
+		}
+		if i > 0 {
+			fmt.Println()
+		}
+		if len(targetRoots) > 1 {
+			fmt.Printf("target %s:\n", displayUserPath(targetRoot))
+		}
+		if err := printLockEntries(lock, targetRoot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// statusTargetRoots chooses the targets status reports on: an explicit
+// --agent/--target wins, otherwise every configured/locked target of the
+// project is listed; external --config keeps the legacy single-target view.
+func statusTargetRoots(opts Options, cfg Config) ([]string, error) {
+	explicit, err := opts.resolveCommandTargets()
+	if err != nil {
+		return nil, err
+	}
+	// H4: an explicit --agent/--target selection must be reported exactly,
+	// never collapsed back to the first/effective single target.
+	if len(explicit) > 0 {
+		return mergeTargetRoots(explicit), nil
+	}
+	if opts.ConfigPath != "" {
+		return []string{cfg.TargetRoot}, nil
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	if configured := sortedConfiguredTargets(statePath); len(configured) > 0 {
+		return configured, nil
+	}
+	// M3: unregistered projects follow the global defaultTargets just like
+	// link/apply do, instead of silently reporting the effective single
+	// target root.
+	if defaults, err := defaultTargetSelection(); err == nil && len(defaults) > 0 {
+		return defaults, nil
+	}
+	return []string{cfg.TargetRoot}, nil
+}
+
+func printLockEntries(lock Lock, targetRoot string) error {
 	if len(lock.Entries) == 0 {
 		fmt.Println("no symlinks recorded by", appName)
 		return nil
@@ -755,7 +1561,7 @@ func cmdStatus(args []string) error {
 		return lock.Entries[i].Name < lock.Entries[j].Name
 	})
 	for _, e := range lock.Entries {
-		state := inspectLockEntryStatus(cfg.TargetRoot, e)
+		state := inspectLockEntryStatus(targetRoot, e)
 		group := ""
 		if e.Group != "" {
 			group = " group=" + e.Group
@@ -809,10 +1615,268 @@ func newCommonOptions(fs *flag.FlagSet) *Options {
 	fs.StringVar(&opts.ConfigPath, "config", "", "optional config file to overlay; managed project state stays under ~/.agstow")
 	fs.BoolVar(&opts.DryRun, "dry-run", false, "print actions without changing files")
 	fs.BoolVar(&opts.Force, "force", false, "replace existing symlinks when they point to a different source")
+	var agents stringSliceFlag
+	fs.Var(&agents, "agent", "target agent(s), repeatable or comma-separated: claude, agents, codex, cursor, gemini, copilot")
+	opts.agentFlag = &agents
+	gitExclude := fs.Bool("git-exclude", false, "manage linked targets via <gitdir>/info/exclude")
+	noGitExclude := fs.Bool("no-git-exclude", false, "disable info/exclude management for this run")
+	opts.gitExcludeInclude = gitExclude
+	opts.gitExcludeOmit = noGitExclude
 	return opts
 }
 
+// resolveGitExcludeOverride validates the --git-exclude/--no-git-exclude
+// pair captured by newCommonOptions and returns the tri-state override.
+func (o *Options) resolveGitExcludeOverride() (*bool, error) {
+	return parseGitExcludeFlags(*o.gitExcludeInclude, *o.gitExcludeOmit)
+}
+
+// resolveCommandTargets expands the explicit --agent/--target selection
+// (empty result means "not specified").
+func (o *Options) resolveCommandTargets() ([]string, error) {
+	var rawAgents []string
+	if o.agentFlag != nil {
+		rawAgents = o.agentFlag.values
+	}
+	o.Agents = rawAgents
+	cliTargets, err := expandAgentFlag(rawAgents)
+	if err != nil {
+		return nil, err
+	}
+	o.TargetRoots = cliTargets
+	if o.TargetRoot != "" {
+		cleaned := filepath.Clean(expandVars(o.TargetRoot))
+		if cleaned == "." {
+			cleaned = defaultTargetRoot
+		}
+		cliTargets = mergeTargetRoots(cliTargets, []string{cleaned})
+	}
+	o.TargetRoots = cliTargets
+	return cliTargets, nil
+}
+
+// defaultTargetSelection reports the fallback target roots for a command
+// that got no explicit --agent/--target: the global defaultTargets, then the
+// global targetRoot, then .claude. Project-registered targets always win
+// and are resolved by the callers (H4).
+func defaultTargetSelection() ([]string, error) {
+	defaults, globalTarget, err := readGlobalDefaultTargets()
+	if err != nil {
+		return nil, err
+	}
+	if len(defaults) > 0 {
+		return defaults, nil
+	}
+	if globalTarget != "" {
+		cleaned := filepath.Clean(expandVars(globalTarget))
+		if cleaned == "." || cleaned == "" {
+			cleaned = defaultTargetRoot
+		}
+		return []string{cleaned}, nil
+	}
+	return nil, nil
+}
+
+// readExternalOverlay reads an external --config file, applies single-pass
+// environment variable expansion, and returns the parsed Config, normalized
+// projectViewState (with expanded target roots), and whether it is a v2 config.
+func readExternalOverlay(path string) (Config, projectViewState, bool, error) {
+	expandedPath := strings.TrimSpace(expandVars(path))
+	ext, ok, err := readConfigIfExists(expandedPath)
+	if err != nil {
+		return Config{}, projectViewState{}, false, err
+	}
+	if !ok {
+		return Config{}, projectViewState{}, false, fmt.Errorf("config not found: %s", expandedPath)
+	}
+	if ext.SourceRoot != "" {
+		ext.SourceRoot = strings.TrimSpace(expandVars(ext.SourceRoot))
+	}
+	if ext.TargetRoot != "" {
+		ext.TargetRoot = strings.TrimSpace(expandVars(ext.TargetRoot))
+	}
+	if len(ext.TargetRoots) > 0 {
+		expandedTargets := make([]string, 0, len(ext.TargetRoots))
+		for _, t := range ext.TargetRoots {
+			expandedTargets = append(expandedTargets, strings.TrimSpace(expandVars(t)))
+		}
+		ext.TargetRoots = expandedTargets
+	}
+	view, viewErr := readProjectConfigView(expandedPath)
+	isV2 := false
+	if viewErr == nil && view.SchemaVersion >= schemaVersion2 {
+		isV2 = true
+		for i := range view.Targets {
+			tr := filepath.Clean(strings.TrimSpace(expandVars(view.Targets[i].TargetRoot)))
+			if tr == "." || tr == "" {
+				tr = defaultTargetRoot
+			}
+			view.Targets[i].TargetRoot = tr
+		}
+		sortTargetsStable(view.Targets)
+	}
+	return ext, view, isV2, nil
+}
+
+// resolveOverlayTargetConfig builds the effective Config for ONE targetRoot
+// using the unified 4-layer merge model shared by apply, apply --prune,
+// doctor --config, and loadEffectiveConfig:
+//
+//  1. Global baseline (~/.agstow/agstow.json: SourceRoot, ForeignSkills, Proxy, GitExclude).
+//  2. Registered project metadata (ProjectRoot, SourceRoot, Proxy, non-nil GitExclude)
+//     plus THIS targetRoot's persisted declarations via readProjectConfigView
+//     (v1 or v2, no schemaVersion >= 2 gate). If targetRoot is not registered
+//     in the project view, its persisted Links and SkillGroups remain empty.
+//  3. External --config (after single-pass env expansion):
+//     - v1: overlays SourceRoot, Proxy, ForeignSkills, non-nil GitExclude, and
+//     the full external Links (all kinds, including skills) + SkillGroups via
+//     mergeConfig (same kind overrides, other kinds preserved).
+//     - v2: overlays SourceRoot, Proxy, ForeignSkills, non-nil GitExclude, and
+//     ONLY configForViewTarget(extView, targetRoot)'s Links + SkillGroups via
+//     mergeConfig.
+//  4. Explicit CLI overrides (opts.SourceRoot, targetRoot, opts.GitExcludeOverride).
+func resolveOverlayTargetConfig(opts Options, statePath, targetRoot string) (Config, error) {
+	// Layer 1: global baseline.
+	cfg, err := globalBaselineConfig()
+	if err != nil {
+		return Config{}, err
+	}
+
+	// Layer 2: registered project metadata + matching target's persisted declarations.
+	if strings.TrimSpace(statePath) != "" {
+		stateCfg, ok, stateErr := readConfigIfExists(statePath)
+		if stateErr != nil {
+			return Config{}, stateErr
+		}
+		if ok {
+			cfg = mergeConfig(cfg, Config{
+				SourceRoot: stateCfg.SourceRoot,
+				Proxy:      stateCfg.Proxy,
+				GitExclude: stateCfg.GitExclude,
+			})
+			cfg.ProjectRoot = stateCfg.ProjectRoot
+			if view, viewErr := readProjectConfigView(statePath); viewErr == nil {
+				if vt, vtOK := configForViewTarget(view, targetRoot); vtOK {
+					cfg = mergeConfig(cfg, Config{
+						Links:       vt.Links,
+						SkillGroups: vt.SkillGroups,
+					})
+				}
+			}
+		}
+	}
+
+	// Layer 3: external --config overlay (single-pass env expansion).
+	if strings.TrimSpace(opts.ConfigPath) != "" {
+		ext, extView, isV2, err := readExternalOverlay(opts.ConfigPath)
+		if err != nil {
+			return Config{}, err
+		}
+		extLayer := Config{
+			SourceRoot: ext.SourceRoot,
+			Proxy:      ext.Proxy,
+			GitExclude: ext.GitExclude,
+		}
+		if isV2 {
+			if vt, ok := configForViewTarget(extView, targetRoot); ok {
+				extLayer.Links = vt.Links
+				extLayer.SkillGroups = vt.SkillGroups
+			}
+		} else {
+			extLayer.Links = ext.Links
+			extLayer.SkillGroups = ext.SkillGroups
+		}
+		cfg = mergeConfig(cfg, extLayer)
+		if len(ext.ForeignSkills) > 0 {
+			cfg.ForeignSkills = append([]ForeignSkillRepository(nil), ext.ForeignSkills...)
+		}
+	}
+
+	// Layer 4: explicit CLI overrides.
+	if strings.TrimSpace(opts.SourceRoot) != "" {
+		cfg.SourceRoot = strings.TrimSpace(expandVars(opts.SourceRoot))
+	}
+	if opts.GitExcludeOverride != nil {
+		v := *opts.GitExcludeOverride
+		cfg.GitExclude = &v
+	}
+	cfg.TargetRoot = filepath.Clean(strings.TrimSpace(expandVars(targetRoot)))
+	if cfg.TargetRoot == "." || cfg.TargetRoot == "" {
+		cfg.TargetRoot = defaultTargetRoot
+	}
+	cfg.SourceRoot = strings.TrimSpace(cfg.SourceRoot)
+	if cfg.SourceRoot != "" {
+		if cfg.SourceRoot, err = absoluteCleanPath(cfg.SourceRoot); err != nil {
+			return Config{}, err
+		}
+	}
+	return cfg, nil
+}
+
 func loadEffectiveConfig(opts Options) (Config, error) {
+	if strings.TrimSpace(opts.ConfigPath) != "" {
+		ext, extView, isV2, err := readExternalOverlay(opts.ConfigPath)
+		if err != nil {
+			return Config{}, err
+		}
+		globalBase, err := globalBaselineConfig()
+		if err != nil {
+			return Config{}, err
+		}
+		projectPath, err := currentProjectConfigPath()
+		if err != nil {
+			return Config{}, err
+		}
+
+		// Determine effective target & targetRoots:
+		// CLI explicit selection > external overlay target(s) > global default target.
+		cliTargetRoots := mergeTargetRoots(opts.TargetRoots)
+		cliTarget := strings.TrimSpace(expandVars(opts.TargetRoot))
+		hasCLITargets := len(cliTargetRoots) > 0 || cliTarget != ""
+
+		var effectiveTarget string
+		var targetRoots []string
+		switch {
+		case hasCLITargets:
+			targetRoots = cliTargetRoots
+			if cliTarget != "" {
+				effectiveTarget = cliTarget
+				if !stringSliceContains(targetRoots, cliTarget) {
+					targetRoots = mergeTargetRoots(targetRoots, []string{cliTarget})
+				}
+			} else if len(targetRoots) > 0 {
+				effectiveTarget = targetRoots[0]
+			}
+		case isV2:
+			targetRoots = viewTargetsSorted(extView)
+			if len(targetRoots) > 0 {
+				effectiveTarget = targetRoots[0]
+			} else {
+				effectiveTarget = globalBase.TargetRoot
+			}
+		default:
+			if ext.TargetRoot != "" {
+				effectiveTarget = ext.TargetRoot
+			} else {
+				effectiveTarget = globalBase.TargetRoot
+			}
+		}
+		if effectiveTarget == "" || filepath.Clean(effectiveTarget) == "." {
+			effectiveTarget = defaultTargetRoot
+		}
+
+		cfg, err := resolveOverlayTargetConfig(opts, projectPath, effectiveTarget)
+		if err != nil {
+			return Config{}, err
+		}
+		if len(targetRoots) > 0 {
+			cfg.TargetRoots = targetRoots
+		} else if cfg.TargetRoot != defaultTargetRoot {
+			cfg.TargetRoots = []string{cfg.TargetRoot}
+		}
+		return cfg, nil
+	}
+
 	cfg := Config{TargetRoot: defaultTargetRoot}
 
 	globalPath, err := globalConfigPath()
@@ -834,29 +1898,39 @@ func loadEffectiveConfig(opts Options) (Config, error) {
 		return cfg, err
 	} else if ok {
 		cfg = mergeConfig(cfg, c)
+		cfg.ProjectRoot = c.ProjectRoot
+		if len(cfg.TargetRoots) == 0 && cfg.TargetRoot != defaultTargetRoot {
+			cfg.TargetRoots = []string{cfg.TargetRoot}
+		}
 	}
-	if opts.ConfigPath != "" {
-		explicitPath := strings.TrimSpace(expandVars(opts.ConfigPath))
-		if c, ok, err := readConfigIfExists(explicitPath); err != nil {
-			return cfg, err
-		} else if !ok {
-			return cfg, fmt.Errorf("config not found: %s", explicitPath)
-		} else {
-			if c.SourceRoot != "" {
-				c.SourceRoot = strings.TrimSpace(expandVars(c.SourceRoot))
+	// P2: the v2 project state view (targets map) owns per-target
+	// declarations. Mirror the registered target keys into TargetRoots and
+	// keep the effective single target on the first registered entry so
+	// legacy single-target flows stay coherent.
+	if view, viewErr := readProjectConfigView(projectPath); viewErr == nil && view.SchemaVersion >= 2 {
+		keys := viewTargetsSorted(view)
+		if len(keys) > 0 {
+			cfg.TargetRoots = keys
+			if len(opts.TargetRoot) == 0 && len(opts.Agents) == 0 {
+				cfg.TargetRoot = keys[0]
 			}
-			if c.TargetRoot != "" {
-				c.TargetRoot = strings.TrimSpace(expandVars(c.TargetRoot))
-			}
-			cfg = mergeConfig(cfg, c)
 		}
 	}
 
 	if opts.SourceRoot != "" {
 		cfg.SourceRoot = strings.TrimSpace(expandVars(opts.SourceRoot))
 	}
+	if opts.GitExcludeOverride != nil {
+		v := *opts.GitExcludeOverride
+		cfg.GitExclude = &v
+	}
+	// H2a: the CLI --target is the last (highest-priority) effective-target
+	// layer; keep the derived TargetRoots in lockstep with it.
 	if opts.TargetRoot != "" {
 		cfg.TargetRoot = strings.TrimSpace(expandVars(opts.TargetRoot))
+		if !stringSliceContains(cfg.TargetRoots, cfg.TargetRoot) {
+			cfg.TargetRoots = mergeTargetRoots(cfg.TargetRoots, []string{cfg.TargetRoot})
+		}
 	}
 
 	cfg.SourceRoot = strings.TrimSpace(cfg.SourceRoot)
@@ -870,6 +1944,9 @@ func loadEffectiveConfig(opts Options) (Config, error) {
 	if cfg.TargetRoot == "." || cfg.TargetRoot == "" {
 		cfg.TargetRoot = defaultTargetRoot
 	}
+	if len(cfg.TargetRoots) == 0 && cfg.TargetRoot != defaultTargetRoot {
+		cfg.TargetRoots = []string{cfg.TargetRoot}
+	}
 
 	return cfg, nil
 }
@@ -882,6 +1959,42 @@ func pickTargetRoot(cliTarget, cfgTarget string) string {
 		return filepath.Clean(cfgTarget)
 	}
 	return defaultTargetRoot
+}
+
+// reattachPersistedOwnership copies OwnerGroups from the current lock onto
+// overlay-resolved items whose target already carries that ownership and whose
+// groups are all still part of the target's persisted subscription. Without
+// this, an overlay re-link (items resolved from plain links carry no
+// OwnerGroups) would silently demote subscribed links during the
+// ownershipRefreshKeepDirect lock write in applyTargetRoot.
+func reattachPersistedOwnership(items []LinkItem, targetRoot string, persistedGroups []string) {
+	if len(persistedGroups) == 0 {
+		return
+	}
+	lock, err := readLock(targetRoot)
+	if err != nil {
+		return
+	}
+	for i := range items {
+		if len(items[i].OwnerGroups) > 0 {
+			continue
+		}
+		prev := lock.entryForTarget(items[i].Target)
+		if prev == nil || len(prev.OwnerGroups) == 0 {
+			continue
+		}
+		owned := true
+		for _, g := range prev.OwnerGroups {
+			if !stringSliceContains(persistedGroups, g) {
+				owned = false
+				break
+			}
+		}
+		if owned {
+			items[i].OwnerGroups = append([]string(nil), prev.OwnerGroups...)
+			items[i].DirectOwner = false
+		}
+	}
 }
 
 func filterOverlayOnlyGroupOwnership(items []LinkItem, persistedGroups []string) {
@@ -910,23 +2023,160 @@ func linkTargetsFromItems(items []LinkItem) []string {
 	return out
 }
 
+// pathsAliasOrContain reports whether two canonical paths are equal or either
+// resides inside the other (bidirectional containment).
+func pathsAliasOrContain(a, b string) bool {
+	return sameCleanPath(a, b) || pathWithin(b, a) || pathWithin(a, b)
+}
+
 func preflightExternalConfigBeforeLock(opts Options, allowMissingSource bool) error {
 	if strings.TrimSpace(opts.ConfigPath) == "" {
 		return nil
 	}
-	if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, pickTargetRoot(opts.TargetRoot, "")); err != nil {
+	// Guard ~/.agstow/ (including .state.lock, global config, project state,
+	// and default target lock) BEFORE any attempt to read or parse --config.
+	if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, defaultTargetRoot); err != nil {
 		return err
+	}
+	if err := ensureExternalConfigOutsideEveryTarget(opts); err != nil {
+		return err
+	}
+	// H5: expand EVERY target the command can touch — explicit --agent/--target
+	// selections, or the overlay's / project's targets — and preflight each
+	// one's lock path BEFORE any write.
+	allTargets, err := preflightAffectedTargetRoots(opts)
+	if err != nil {
+		return err
+	}
+	for _, targetRoot := range allTargets {
+		if err := ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, targetRoot); err != nil {
+			return err
+		}
 	}
 	readOpts := opts
 	readOpts.DryRun = true
-	preCfg, err := loadEffectiveConfig(readOpts)
-	if err != nil {
+	if _, err := loadEffectiveConfig(readOpts); err != nil {
 		if allowMissingSource && errors.Is(err, errSourceRootNotConfigured) {
-			return ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, pickTargetRoot(opts.TargetRoot, ""))
+			return nil
 		}
 		return err
 	}
-	return ensureExternalConfigSafeForProjectOutputs(opts.ConfigPath, preCfg.TargetRoot)
+	return nil
+}
+
+// preflightAffectedTargetRoots returns the candidate target roots an external
+// --config command can touch. When the command line explicitly selects targets
+// via --agent/--target, ONLY that exact selection is returned.
+func preflightAffectedTargetRoots(opts Options) ([]string, error) {
+	targets := mergeTargetRoots(opts.TargetRoots)
+	if _, err := opts.resolveCommandTargets(); err != nil {
+		return nil, err
+	}
+	targets = mergeTargetRoots(targets, opts.TargetRoots)
+	if opts.TargetRoot != "" {
+		cleaned := filepath.Clean(expandVars(opts.TargetRoot))
+		if cleaned == "." || cleaned == "" {
+			cleaned = defaultTargetRoot
+		}
+		targets = mergeTargetRoots(targets, []string{cleaned})
+	}
+	// Medium-2: when --agent/--target is explicitly specified on the command
+	// line, strictly return ONLY the explicitly selected targets — never pull
+	// in unselected v1Decl or other configured targets.
+	if len(targets) > 0 {
+		return targets, nil
+	}
+	if strings.TrimSpace(opts.ConfigPath) != "" {
+		preflightOpts := opts
+		preflightOpts.DryRun = true
+		if extCfg, extErr := loadEffectiveConfig(preflightOpts); extErr == nil {
+			if len(extCfg.TargetRoots) > 0 {
+				targets = mergeTargetRoots(targets, extCfg.TargetRoots)
+			}
+			if extCfg.TargetRoot != "" && filepath.Clean(extCfg.TargetRoot) != "." {
+				targets = mergeTargetRoots(targets, []string{extCfg.TargetRoot})
+			}
+			if len(targets) > 0 {
+				return targets, nil
+			}
+		}
+	}
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	if configured := sortedConfiguredTargets(statePath); len(configured) > 0 {
+		targets = mergeTargetRoots(targets, configured)
+	}
+	if len(targets) == 0 {
+		targets = []string{defaultTargetRoot}
+	}
+	return targets, nil
+}
+
+var (
+	evalSymlinksRuntime        = filepath.EvalSymlinks
+	canonicalTargetRootRuntime = canonicalTargetRootPath
+)
+
+// ensureExternalConfigOutsideEveryTarget rejects an external --config that
+// aliases or resides inside ANY affected project target directory (or vice
+// versa), checking both canonical link paths and symlink-resolved real paths
+// bidirectionally.
+func ensureExternalConfigOutsideEveryTarget(opts Options) error {
+	configPath := strings.TrimSpace(opts.ConfigPath)
+	if configPath == "" {
+		return nil
+	}
+	explicitPath := expandVars(configPath)
+	canonConfig, err := canonicalLinkPath(explicitPath)
+	if err != nil {
+		return nil
+	}
+	traversed, _ := collectTraversedConfigPaths(configPath)
+	var canonReal string
+	hasCanonReal := false
+	if realConfig, realErr := filepath.EvalSymlinks(explicitPath); realErr == nil {
+		if cr, crErr := canonicalLinkPath(realConfig); crErr == nil {
+			canonReal = cr
+			hasCanonReal = true
+		}
+	}
+	targets, err := preflightAffectedTargetRoots(opts)
+	if err != nil {
+		return err
+	}
+	for _, targetRoot := range targets {
+		canonTarget, canonErr := canonicalLinkPath(targetRoot)
+		if canonErr != nil {
+			continue
+		}
+		if pathsAliasOrContain(canonConfig, canonTarget) {
+			return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, targetRoot)
+		}
+		if hasCanonReal && pathsAliasOrContain(canonReal, canonTarget) {
+			return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, targetRoot)
+		}
+		lastIdx := len(traversed) - 1
+		for tpIdx, tp := range traversed {
+			if !tp.hasCanon {
+				continue
+			}
+			if sameCleanPath(tp.canonLink, canonTarget) ||
+				pathWithin(canonTarget, tp.canonLink) ||
+				(tpIdx == lastIdx && pathWithin(tp.canonLink, canonTarget)) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, targetRoot)
+			}
+		}
+		if realTarget, rtErr := filepath.EvalSymlinks(targetRoot); rtErr == nil {
+			if canonRealTarget, crtErr := canonicalLinkPath(realTarget); crtErr == nil {
+				if pathsAliasOrContain(canonConfig, canonRealTarget) || (hasCanonReal && pathsAliasOrContain(canonReal, canonRealTarget)) {
+					return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, targetRoot)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func ensureExternalConfigSafeForProjectOutputs(configPath, targetRoot string) error {
@@ -1278,6 +2528,15 @@ func ensureExternalConfigNotAliasingTargets(configPath string, targets []string)
 	if err != nil {
 		return err
 	}
+	canonConfig, canonConfigErr := canonicalLinkPath(explicitPath)
+	var canonReal string
+	hasCanonReal := false
+	if realConfig, realErr := filepath.EvalSymlinks(explicitPath); realErr == nil {
+		if cr, crErr := canonicalLinkPath(realConfig); crErr == nil {
+			canonReal = cr
+			hasCanonReal = true
+		}
+	}
 
 	for _, target := range targets {
 		if strings.TrimSpace(target) == "" {
@@ -1286,9 +2545,26 @@ func ensureExternalConfigNotAliasingTargets(configPath string, targets []string)
 		canonTargetLink, tgtLinkErr := canonicalLinkPath(target)
 		targetLstat, targetLstatErr := os.Lstat(target)
 
-		for _, tp := range traversed {
+		if tgtLinkErr == nil {
+			if canonConfigErr == nil && pathsAliasOrContain(canonConfig, canonTargetLink) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, target)
+			}
+			if hasCanonReal && pathsAliasOrContain(canonReal, canonTargetLink) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, target)
+			}
+		}
+
+		// The config path ITSELF (final traversal component) is the only
+		// candidate for the "target inside the config's own subtree" clause;
+		// intermediate ANCESTOR components would otherwise reject everything
+		// that merely shares a shallow ancestor (e.g. /tmp) with the target.
+		lastIdx := len(traversed) - 1
+
+		for tpIdx, tp := range traversed {
 			if tp.hasCanon && tgtLinkErr == nil {
-				if sameCleanPath(tp.canonLink, canonTargetLink) || pathWithin(canonTargetLink, tp.canonLink) {
+				if sameCleanPath(tp.canonLink, canonTargetLink) ||
+					pathWithin(canonTargetLink, tp.canonLink) ||
+					(tpIdx == lastIdx && pathWithin(tp.canonLink, canonTargetLink)) {
 					return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, target)
 				}
 			}
@@ -1298,6 +2574,216 @@ func ensureExternalConfigNotAliasingTargets(configPath string, targets []string)
 		}
 	}
 	return nil
+}
+
+// configReachableWithinTarget reports whether the external config can be
+// reached through a link target: its REAL location (every symbolic link
+// resolved) lies at or below targetPath, or below a managed link of that
+// target's subtree (a config file stored in a symlinked source subtree is
+// reachable as <target>/skills/x/file).
+func configReachableWithinTarget(configPath, targetPath string) bool {
+	resolved, err := reachablePathVariants(targetPath)
+	if err != nil {
+		return false
+	}
+	configVariants := []string{configPath}
+	if realConfig, realErr := evalSymlinksRuntime(configPath); realErr == nil {
+		configVariants = append(configVariants, realConfig)
+	}
+	for _, configVariant := range configVariants {
+		canonConfig, canonErr := realPathOf(configVariant)
+		if canonErr != nil {
+			continue
+		}
+		for _, candidate := range resolved {
+			realCandidate, candErr := realPathOf(candidate)
+			if candErr != nil {
+				continue
+			}
+			// Aliasing: the config IS an affected path.
+			if sameCleanPath(canonConfig, realCandidate) {
+				return true
+			}
+			// Reachability through the link: the config itself (or an existing
+			// ancestor of it) lives at or below the affected real location.
+			if pathWithin(realCandidate, canonConfig) || pathWithin(realCandidate, filepath.Dir(canonConfig)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reachablePathVariants lists every real location an affected path can
+// designate: its lexical form (relative to the current directory), its
+// canonical form, and — for a path that is itself a symbolic link — the
+// location its link points at. Canonical link paths deliberately keep the
+// leaf component unresolved, so a config stored inside a symlinked source
+// subtree is only reachable through the variant that follows the link.
+func reachablePathVariants(path string) ([]string, error) {
+	canonical, err := canonicalLinkPath(path)
+	if err != nil {
+		return nil, err
+	}
+	variants := []string{canonical}
+	if abs, absErr := filepath.Abs(filepath.Clean(path)); absErr == nil && !sameCleanPath(abs, canonical) {
+		variants = append(variants, abs)
+	}
+	if resolved, resolveErr := evalSymlinksRuntime(canonical); resolveErr == nil {
+		if real, realErr := realPathOf(resolved); realErr == nil && !sameCleanPath(real, canonical) {
+			variants = append(variants, real)
+		}
+	}
+	if target, targetErr := evalSymlinksRuntime(path); targetErr == nil {
+		if realTarget, realErr := realPathOf(target); realErr == nil && !sameCleanPath(realTarget, canonical) {
+			variants = append(variants, realTarget)
+		}
+	}
+	return variants, nil
+}
+
+// realPathOf canonicalizes a path that already has every symbolic link
+// resolved.
+func realPathOf(path string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	return canonicalTargetRootRuntime(abs)
+}
+
+// ensureOverlayItemsOutsideConfigTargets rejects the run when the external
+// --config resolves to a path inside the target of ANY affected target root
+// (the command's own lock path included): that overlay would be read back as
+// management state of the very links it declares.
+//
+// affected is the per-target path view of the command body (nil for commands
+// without a declaration model).
+func ensureOverlayItemsOutsideConfigTargets(opts Options, affected func(targetRoot string) ([]string, error)) error {
+	configPath := strings.TrimSpace(opts.ConfigPath)
+	if configPath == "" {
+		return nil
+	}
+	explicitPath := expandVars(configPath)
+	canonConfig, err := canonicalLinkPath(explicitPath)
+	if err != nil {
+		return nil
+	}
+	var canonReal string
+	hasCanonReal := false
+	if realConfig, realErr := filepath.EvalSymlinks(explicitPath); realErr == nil {
+		if cr, crErr := canonicalLinkPath(realConfig); crErr == nil {
+			canonReal = cr
+			hasCanonReal = true
+		}
+	}
+	targets, err := preflightAffectedTargetRoots(opts)
+	if err != nil {
+		return err
+	}
+	for _, targetRoot := range targets {
+		var rootPaths []string
+		if affected != nil {
+			paths, pathErr := affected(targetRoot)
+			if pathErr != nil {
+				return pathErr
+			}
+			rootPaths = paths
+		}
+		lockFile, lockErr := lockPath(targetRoot)
+		if lockErr != nil {
+			return lockErr
+		}
+		rootPaths = append(rootPaths, lockFile)
+		for _, affectedPath := range rootPaths {
+			canonAffected, canonErr := canonicalLinkPath(affectedPath)
+			if canonErr != nil {
+				continue
+			}
+			if pathsAliasOrContain(canonConfig, canonAffected) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, affectedPath)
+			}
+			if hasCanonReal && pathsAliasOrContain(canonReal, canonAffected) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, affectedPath)
+			}
+			if configReachableWithinTarget(explicitPath, canonAffected) {
+				return fmt.Errorf("external --config %s must not alias or reside inside affected link target %s", explicitPath, affectedPath)
+			}
+		}
+	}
+	return nil
+}
+
+// preflightExternalConfigForAllTargets is the High-3 unified pre-lock
+// guard shared by every write command (apply/link/unlink/import) in
+// external --config mode. Before ANY project state is created or written:
+//
+//  1. the ~/.agstow/ tree + symlink/hardlink preflight runs for EVERY
+//     affected target root (lock file paths included);
+//  2. the full set of targets this command can touch is resolved
+//     (--agent/--target, the external v2 config's own targets, configured
+//     project targets, and the effective single target);
+//  3. each target is preflighted read-only: its lock path against the
+//     external config, and every link target path the command will
+//     create/modify/delete (computed per target the same way the
+//     post-lock body computes it — apply --prune unions existing lock
+//     entries, unlink unions its lock candidates, link/import resolve
+//     their command items).
+//
+// Only when every target passes do the callers proceed to
+// withProjectStateLock. A mid-fan-out half-write (first target written,
+// second rejected) must be impossible.
+func preflightExternalConfigForAllTargets(opts Options, allowMissingSource bool, affected func(targetRoot string) ([]string, error)) error {
+	if strings.TrimSpace(opts.ConfigPath) == "" {
+		return nil
+	}
+	if affected == nil {
+		affected = func(string) ([]string, error) { return nil, nil }
+	}
+	// H3-1: the non-target-specific preflight (whole ~/.agstow tree plus
+	// every affected target's lock path) runs first, read-only.
+	if err := preflightExternalConfigBeforeLock(opts, allowMissingSource); err != nil {
+		return err
+	}
+	// H3-2: resolve every target this command can touch.
+	allTargets, err := preflightAffectedTargetRoots(opts)
+	if err != nil {
+		return err
+	}
+	// H3-3: per-target read-only affected-path preflight.
+	for _, targetRoot := range allTargets {
+		affectedPaths, err := affected(targetRoot)
+		if err != nil {
+			// A target that cannot yield its affected paths (e.g. corrupt
+			// lock file) must still fail the command pre-lock.
+			return err
+		}
+		if err := ensureExternalConfigNotAliasingTargets(opts.ConfigPath, affectedPaths); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureExternalConfigNotAliasingAllTargets re-verifies the alias guard for
+// the FINAL resolved items of every target right after the project state
+// lock has been acquired and before the first target writes anything
+// (High-3 step 5). The callback resolves the same per-target affected sets
+// the post-lock body uses; a failing target (corrupt lock etc.) fails the
+// command before any write.
+func ensureExternalConfigNotAliasingAllTargets(opts Options, targets []string, affected func(targetRoot string) ([]string, error)) error {
+	if strings.TrimSpace(opts.ConfigPath) == "" || affected == nil {
+		return nil
+	}
+	var affectedPaths []string
+	for _, targetRoot := range targets {
+		paths, err := affected(targetRoot)
+		if err != nil {
+			return err
+		}
+		affectedPaths = append(affectedPaths, paths...)
+	}
+	return ensureExternalConfigNotAliasingTargets(opts.ConfigPath, affectedPaths)
 }
 
 func agstowRootDir() (string, error) {
@@ -1380,6 +2866,16 @@ func loadPersistedProjectConfig() (Config, Config, bool, error) {
 }
 
 func ensureCurrentProjectTargetCompatible(effectiveTargetRoot string) error {
+	statePath, err := currentProjectConfigPath()
+	if err != nil {
+		return err
+	}
+	// P2: v2 projects bind declarations per target; mixing targets is the
+	// intended workflow, so only v1 legacy state keeps the single-target
+	// invariant.
+	if view, viewErr := readProjectConfigView(statePath); viewErr == nil && view.SchemaVersion >= schemaVersion2 {
+		return nil
+	}
 	persistedCfg, managed, exists, err := loadPersistedProjectConfig()
 	if err != nil {
 		return err
@@ -1589,6 +3085,33 @@ func recordCurrentProjectRoot() error {
 	return atomicWriteFile(statePath, append(out, '\n'), 0600)
 }
 
+// globalBaselineConfig returns the global-level baseline (SourceRoot,
+// ForeignSkills, Proxy, GitExclude, DefaultTargets, TargetRoot) without any
+// project overlay. Multi-target writers start from this baseline and then
+// overlay exactly one target's persisted view, so sibling targets never
+// bleed into each other.
+func globalBaselineConfig() (Config, error) {
+	cfg := Config{TargetRoot: defaultTargetRoot}
+	path, err := globalConfigPath()
+	if err != nil {
+		return cfg, err
+	}
+	c, ok, err := readConfigIfExists(path)
+	if err != nil {
+		return cfg, err
+	}
+	if ok {
+		cfg = mergeConfig(cfg, c)
+		cfg.ForeignSkills = append([]ForeignSkillRepository(nil), c.ForeignSkills...)
+	}
+	if cfg.SourceRoot != "" {
+		if cfg.SourceRoot, err = absoluteCleanPath(cfg.SourceRoot); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
+}
+
 func readConfigIfExists(path string) (Config, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1601,12 +3124,73 @@ func readConfigIfExists(path string) (Config, bool, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, true, fmt.Errorf("invalid config %s: %w", path, err)
 	}
+	// P2: schemaVersion >= 2 project records carry per-target declarations in
+	// the targets map; project the first (lowest) target's links and skill
+	// groups into the legacy top-level fields so v1-era readers (tests and
+	// single-target code paths) observe the same values. A view error on a
+	// genuine v2 record is fatal: silently pretending the file were empty
+	// would let writers clobber valid multi-target state.
+	var probe struct {
+		SchemaVersion *int `json:"schemaVersion"`
+	}
+	var probeTargets struct {
+		Targets map[string]json.RawMessage `json:"targets"`
+	}
+	if err := json.Unmarshal(data, &probeTargets); err != nil {
+		// L2: a non-object "targets" field (e.g. an array or a string) must
+		// be reported, not silently treated as an empty v1 config.
+		var probeNonObject struct {
+			Targets json.RawMessage `json:"targets"`
+		}
+		if json.Unmarshal(data, &probeNonObject) == nil && len(probeNonObject.Targets) > 0 {
+			trimmed := strings.TrimSpace(string(probeNonObject.Targets))
+			if trimmed != "" && trimmed != "null" && !strings.HasPrefix(trimmed, "{") {
+				return Config{}, true, fmt.Errorf("invalid config %s: targets must be an object", path)
+			}
+		}
+	}
+	hasTargets := len(probeTargets.Targets) > 0
+	if json.Unmarshal(data, &probe) == nil && probe.SchemaVersion != nil && *probe.SchemaVersion >= 2 || hasTargets {
+		view, viewErr := readProjectConfigView(path)
+		if viewErr != nil {
+			return Config{}, true, viewErr
+		}
+		if len(view.Targets) > 0 {
+			first := view.Targets[0]
+			cfg.TargetRoot = first.TargetRoot
+			// C2: expose every configured target so multi-target readers
+			// (exclude collection, doctor, multi-target writers) see the full
+			// picture, not just the first target's projection.
+			cfg.TargetRoots = viewTargetsSorted(view)
+			if len(first.SkillGroups) > 0 {
+				cfg.SkillGroups = append([]string(nil), first.SkillGroups...)
+			}
+			if len(first.Links) > 0 {
+				links := make(map[string][]string, len(first.Links))
+				for kind, sels := range first.Links {
+					links[kind] = append([]string(nil), sels...)
+				}
+				cfg.Links = links
+			} else {
+				cfg.Links = nil
+			}
+		}
+	}
 	return cfg, true, nil
 }
 
 func mergeConfig(base, override Config) Config {
 	if override.SkillGroups != nil {
 		base.SkillGroups = append([]string{}, override.SkillGroups...)
+	}
+	if len(override.DefaultTargets) > 0 {
+		base.DefaultTargets = append([]string{}, override.DefaultTargets...)
+	}
+	// H2b: carry the configured target set across merges; dropping it here
+	// is what previously stranded multi-target external configs on the
+	// first-target projection.
+	if len(override.TargetRoots) > 0 {
+		base.TargetRoots = append([]string{}, override.TargetRoots...)
 	}
 	if override.SourceRoot != "" {
 		base.SourceRoot = override.SourceRoot
@@ -1617,43 +3201,55 @@ func mergeConfig(base, override Config) Config {
 	if override.Proxy != "" {
 		base.Proxy = override.Proxy
 	}
+	if override.GitExclude != nil {
+		v := *override.GitExclude
+		base.GitExclude = &v
+	}
 	if len(override.Links) > 0 {
-		if base.Links == nil {
-			base.Links = map[string][]string{}
+		merged := make(map[string][]string, len(base.Links)+len(override.Links))
+		for kind, args := range base.Links {
+			merged[kind] = append([]string(nil), args...)
 		}
 		for kind, args := range override.Links {
 			if len(args) > 0 {
-				base.Links[kind] = args
+				merged[kind] = append([]string(nil), args...)
 			}
 		}
+		base.Links = merged
 	}
 	return base
 }
 
 func mergeProjectConfigLinks(path string, links map[string][]string, sourceRoot, targetRoot string) error {
-	cfg, ok, err := readConfigIfExists(path)
+	// A missing state file starts a fresh v2 project record (first link in a
+	// project must persist, not fail).
+	view, err := readProjectConfigViewOrNew(path)
 	if err != nil {
 		return err
-	}
-	if !ok {
-		cfg = Config{}
 	}
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	cfg.ProjectRoot, err = canonicalAbsolutePath(root)
+	view.ProjectRoot, err = canonicalAbsolutePath(root)
 	if err != nil {
 		return err
 	}
-	if cfg.Links == nil {
-		cfg.Links = map[string][]string{}
-	}
 	if sourceRoot != "" {
-		cfg.SourceRoot = sourceRoot
+		view.SourceRoot = sourceRoot
 	}
-	if targetRoot != "" {
-		cfg.TargetRoot = targetRoot
+	if targetRoot == "" {
+		targetRoot = defaultTargetRoot
+	}
+	view.SchemaVersion = schemaVersion2
+	target := viewTarget(view, targetRoot)
+	if target == nil {
+		view.Targets = append(view.Targets, targetState{TargetRoot: filepath.Clean(targetRoot)})
+		sortTargetsStable(view.Targets)
+		target = viewTarget(view, targetRoot)
+	}
+	if target.Links == nil {
+		target.Links = map[string][]string{}
 	}
 	var kinds []string
 	for kind := range links {
@@ -1661,9 +3257,9 @@ func mergeProjectConfigLinks(path string, links map[string][]string, sourceRoot,
 	}
 	sort.Strings(kinds)
 	for _, kind := range kinds {
-		cfg.Links[kind] = appendUnique(cfg.Links[kind], links[kind]...)
+		target.Links[kind] = appendUnique(target.Links[kind], links[kind]...)
 	}
-	return writeConfigFile(path, cfg)
+	return writeProjectConfigView(path, view)
 }
 
 func writeConfigFile(path string, cfg Config) error {
@@ -1674,6 +3270,7 @@ func writeConfigFile(path string, cfg Config) error {
 		TargetRoot:  cfg.TargetRoot,
 		Proxy:       cfg.Proxy,
 		Links:       cfg.Links,
+		GitExclude:  cfg.GitExclude,
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -1688,13 +3285,15 @@ func writeGlobalConfigFile(path string, cfg Config) error {
 		foreign = []ForeignSkillRepository{}
 	}
 	rec := globalConfigRecord{
-		ProjectRoot:   cfg.ProjectRoot,
-		SkillGroups:   cfg.SkillGroups,
-		SourceRoot:    cfg.SourceRoot,
-		TargetRoot:    cfg.TargetRoot,
-		Proxy:         cfg.Proxy,
-		Links:         cfg.Links,
-		ForeignSkills: foreign,
+		ProjectRoot:    cfg.ProjectRoot,
+		SkillGroups:    cfg.SkillGroups,
+		SourceRoot:     cfg.SourceRoot,
+		TargetRoot:     cfg.TargetRoot,
+		Proxy:          cfg.Proxy,
+		Links:          cfg.Links,
+		ForeignSkills:  foreign,
+		DefaultTargets: cfg.DefaultTargets,
+		GitExclude:     cfg.GitExclude,
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -3519,6 +5118,16 @@ func unlinkItems(cfg Config, opts Options, kind string, names []string, all bool
 	if err != nil {
 		return err
 	}
+	// P2: for schemaVersion >= 2 project records, scope declarations and the
+	// persisted resolution config to exactly the target being unlinked so
+	// multi-target projects isolate their per-target state.
+	if view, viewErr := readProjectConfigView(statePath); viewErr == nil && view.SchemaVersion >= 2 {
+		if targetCfg, found := configForViewTarget(view, cfg.TargetRoot); found {
+			managed = targetCfg
+			persistedCfg.TargetRoot = cfg.TargetRoot
+			persistedCfg.SkillGroups = append([]string(nil), targetCfg.SkillGroups...)
+		}
+	}
 
 	// Preflight 2: ensure no candidate belongs to any active overlay OR
 	// persisted subscribed skill group (cannot be bypassed by passing --config).
@@ -3584,7 +5193,9 @@ func unlinkItems(cfg Config, opts Options, kind string, names []string, all bool
 		return errors.Join(err, rbErr)
 	}
 	if updateManaged && managedChanged {
-		if err := writeConfigFile(statePath, plannedManaged); err != nil {
+		// writeManagedTargetState scopes the update to this target inside the
+		// v2 project record and transparently migrates v1 records on write.
+		if err := writeManagedTargetState(statePath, plannedManaged); err != nil {
 			lockRbErr := restoreLockSnapshot(priorLockSnap)
 			linkRbErr := opLog.rollback()
 			return errors.Join(err, lockRbErr, linkRbErr)
@@ -3629,12 +5240,12 @@ func checkUnlinkGroupConflicts(cfg Config, persistedCfg Config, managed Config, 
 	}
 
 	if hasManagedGroupsForTarget || len(extraOverlayGroups) > 0 {
-		groups, err := readSkillGroups()
+		store, err := readSkillGroupStore()
 		if err != nil {
 			return err
 		}
 		addGroupTargets := func(resolveCfg Config, groupName string) error {
-			items, err := resolveGroupItems(resolveCfg, groups, groupName)
+			items, err := resolveGroupItemsStore(resolveCfg, store, groupName)
 			if err != nil {
 				return err
 			}
@@ -4679,14 +6290,16 @@ func absoluteCleanPath(path string) (string, error) {
 	return filepath.Abs(filepath.Clean(path))
 }
 
-type stringSliceFlag []string
+type stringSliceFlag struct {
+	values []string
+}
 
 func (s *stringSliceFlag) String() string {
-	return strings.Join(*s, ",")
+	return strings.Join(s.values, ",")
 }
 
 func (s *stringSliceFlag) Set(value string) error {
-	*s = append(*s, value)
+	s.values = append(s.values, value)
 	return nil
 }
 
@@ -4867,4 +6480,43 @@ func expandVars(s string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// projectLockTargetRoots returns the target roots of every lock file under
+// the project's locks/ directory (M4: git-exclude refreshes must also cover
+// targets that only exist as lock residue). Read errors surface as errors,
+// never as a silently empty set.
+func projectLockTargetRoots(statePath string) ([]string, error) {
+	stateDir := filepath.Dir(statePath)
+	locksDir := filepath.Join(stateDir, projectLocksDir)
+	entries, err := os.ReadDir(locksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	projectRoot := ""
+	if cfg, ok, cfgErr := readConfigIfExists(statePath); cfgErr == nil && ok {
+		projectRoot = cfg.ProjectRoot
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lock.json") {
+			continue
+		}
+		lock, ok, readErr := readLockFileIfExists(filepath.Join(locksDir, e.Name()))
+		if readErr != nil {
+			return nil, readErr
+		}
+		if !ok || strings.TrimSpace(lock.TargetRoot) == "" {
+			continue
+		}
+		root := lock.TargetRoot
+		if projectRoot != "" && !filepath.IsAbs(root) {
+			root = filepath.Join(projectRoot, root)
+		}
+		out = append(out, root)
+	}
+	return out, nil
 }

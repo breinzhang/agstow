@@ -80,12 +80,13 @@ func TestLockIsolationAcrossTargetRootsInSameProject(t *testing.T) {
 		if err := cmdLink([]string{"--target", ".claude", "skills", "custom/alpha"}); err != nil {
 			t.Fatal(err)
 		}
-		// Without --config, linking into a different targetRoot on a project
-		// already bound to .claude must be rejected to prevent config pollution.
-		if err := cmdLink([]string{"--target", ".agents", "skills", "custom/beta"}); err == nil || !strings.Contains(err.Error(), "already configured for targetRoot") {
-			t.Fatalf("expected cross-target rejection without --config, got %v", err)
+		// P2 supersedes the single-target mixing rejection: linking into a
+		// different targetRoot natively registers an independent per-target
+		// declaration, so it must now succeed with an isolated lock.
+		if err := cmdLink([]string{"--target", ".agents", "skills", "custom/beta"}); err != nil {
+			t.Fatal(err)
 		}
-		// With --config, linking into .agents succeeds and uses an isolated lock.
+		// With --config, linking into .agents also succeeds and uses an isolated lock.
 		if err := cmdLink([]string{"--config", externalCfg, "skills", "custom/beta"}); err != nil {
 			t.Fatal(err)
 		}

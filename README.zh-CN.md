@@ -21,9 +21,10 @@
 
 - **零外部依赖**：完全基于 Go 1.22+ 标准库实现。
 - **不污染项目仓库**：所有项目级配置与按目标隔离的锁文件统一存放在 `~/.agstow/projects/<project-sha256>/`，项目 Git 仓库保持干净。
-- **多类型资产链接**：支持将 `skills`、`agents`、`commands` 或任意自定义顶层类型目录链接至 `.claude`（默认）或任意 `--target` 目录（例如 `.agents`），每个目标目录独立记录锁账本。
+- **多类型资产链接**：支持将 `skills`、`agents`、`commands` 或任意自定义顶层类型目录链接至 `.claude`（默认）、任意 `--target` 目录，或通过 `--agent claude,agents` 一次写入多个 agent 目标目录；项目状态 v2 为每个目标目录独立记录声明与锁账本。
 - **远程 Git Skills 管理**：通过浅克隆 `git clone --depth 1`（需本地安装 `git`）将第三方仓库中的精选 skill 同步到 `~/.agstow/skills/third-party/<repo>/`，并使用 `agstow remote` 全生命周期管理。
-- **功能型 Skill 分组**：在 `~/.agstow/skill-groups.json` 中按场景/角色组织技能分组；支持 `agstow import` 订阅、`agstow unimport` 干净退订，以及 `agstow sync` 跨项目批量同步变更。
+- **功能型分组升级为资产套餐**：在 `~/.agstow/skill-groups.json` 中按场景/角色组织 skills、rules、agents、commands 等多类型资产；支持 `agstow import` 订阅、`agstow unimport` 干净退订，以及 `agstow sync` 跨项目（含项目内全部目标目录）批量同步变更。
+- **可选的 `.git/info/exclude` 托管**：开启 `gitExclude` 后，`agstow` 在所在 Git 仓库的 `info/exclude` 中以原子方式维护专属标记区块（含 `git worktree` 共享的 commondir 场景），使受管链接对 `git status` 完全隐藏，区块外用户规则原样保留。
 - **资产目录浏览**：`agstow catalog`（别名 `browse`）以完全只读方式盘点资产库中全部可挂载项、已同步的第三方技能与待更新的远程仓库，支持模糊搜索与 JSON 输出。
 - **全局项目视图与清理**：`agstow projects` 列出全部已登记项目及健康摘要；`projects prune` 与 `projects forget` 在绝不触碰项目文件的前提下清理中央残留状态。
 - **一键健康诊断**：`agstow doctor` 检查全局配置、远程缓存一致性、项目链接健康度与孤儿状态，`--fix` 仅执行安全无损修复（用户修改过的 `changed` 目标永不自动覆盖）。
@@ -82,14 +83,15 @@ go build -o agstow .
    agstow init --src /path/to/my-agent-library
    ```
 
-   该命令会创建 `~/.agstow/agstow.json`（包含 `"foreignSkills": []`），并在不存在时创建空的 `~/.agstow/skill-groups.json`（`{"groups": {}}`）。
+   该命令会创建 `~/.agstow/agstow.json`（包含 `"foreignSkills": []`），并在不存在时创建空的 `~/.agstow/skill-groups.json`（`{"groups": {}}`）。可选 flags：`--agent claude,codex`（写入 `defaultTargets`）、`--target <dir>`（旧式单一默认目标）、`--git-exclude` / `--no-git-exclude`（`info/exclude` 托管全局默认）。重复执行 `init` 会保留已有 `foreignSkills`、`proxy`、`defaultTargets`/`targetRoot`、`gitExclude` 与分组定义。
 
-2. **在项目中链接所需资产**：
+2. **在项目中链接所需资产**（可一次写入多个 agent 目标目录）：
 
    ```sh
    cd /path/to/your-project
    agstow link skills custom/code-review
    agstow link agents reviewer.md
+   agstow link --agent claude,agents skills custom/release-notes
    ```
 
 3. **检查当前项目已托管的链接状态**：
@@ -104,35 +106,37 @@ go build -o agstow .
 
 | 命令 | 说明 |
 | --- | --- |
-| `agstow init --src <dir> [--proxy <url>] [--target <dir>]` | 写入全局 `~/.agstow/agstow.json` 并在缺失时初始化 `~/.agstow/skill-groups.json`（重复执行会保留已有 `foreignSkills`、`proxy` 与分组定义）。 |
+| `agstow init --src <dir> [--proxy <url>] [--target <dir>] [--agent <a...>] [--git-exclude \| --no-git-exclude]` | 写入全局 `~/.agstow/agstow.json` 并在缺失时初始化 `~/.agstow/skill-groups.json`（`--agent` 写入 `defaultTargets`；重复执行会保留已有 `foreignSkills`、`proxy`、`defaultTargets`/`targetRoot`、`gitExclude` 与分组定义）。 |
 | `agstow link \| add [flags] <kind> <name...>` | 将指定资产链接到目标目录，并在未使用 `--config` 时把选择记录到项目托管配置中。 |
 | `agstow unlink \| remove \| rm \| clean [flags] <kind> [name...]` | 安全移除已托管的链接（使用 `--all` 或 `kind=all` 可移除该类型全部链接），并自动同步项目托管配置。 |
 | `agstow apply [flags] [--prune] [--all]` | 按项目配置的 `links` 和 `skillGroups` 应用链接；仅在未配置的项目上允许配合 `--all` 链接全部可用类型。 |
-| `agstow status \| list \| ls [flags]` | 查看当前项目与目标目录锁文件中记录的所有链接，并校验输出每项的实际状态（`ok`、`missing`、`broken` 或 `changed`）。 |
-| `agstow catalog \| browse [kind] [--query <关键词>] [--json] [--src <dir>] [--config <file>]` | 完全只读的资产目录盘点：按层级展示技能限定名、其他类型相对路径、已同步 `third-party/<repo>/<skill>` 条目、待更新远程仓库/选择器，并标注各技能所属功能分组。 |
-| `agstow projects [--json]` | 列出全部已登记项目（按项目根排序）及其 targetRoot、订阅分组、受管链接总数与健康摘要。 |
+| `agstow status \| list \| ls [flags]` | 查看各目标目录锁文件中记录的所有链接，并校验输出每项的实际状态（`ok`、`missing`、`broken` 或 `changed`）；未指定 `--target`/`--agent` 时展示全部已配置目标。 |
+| `agstow catalog \| browse [kind] [--query <关键词>] [--json] [--src <dir>] [--config <file>]` | 完全只读的资产目录盘点：按层级展示技能限定名、其他类型相对路径、已同步 `third-party/<repo>/<skill>` 条目、待更新远程仓库/选择器，并为所有类型条目交叉标注所属多类型分组。 |
+| `agstow projects [--json]` | 列出全部已登记项目（按项目根排序）及其全部目标目录、订阅分组、受管链接总数与健康摘要。 |
 | `agstow projects prune [--dry-run] [--json]` | 清理僵尸项目状态目录（项目根已从磁盘消失，或完全为空的记录）；疑似损坏的目录永远保留。 |
 | `agstow projects forget [<path>] [--dry-run] [--json]` | 注销单个项目，仅删除其中央状态目录（缺省为当前目录；绝不触碰项目文件或链接）。 |
 | `agstow remote list \| ls` | 列出已配置的远程 Git skill 仓库及其同步/缓存状态。 |
 | `agstow remote add <alias> [<git-url>] [--ref <ref>] --path <p>... [--name <n>] [--sync]` | 添加远程仓库或向已有别名追加 skill 路径；传入 `--sync` 可立即同步。 |
 | `agstow remote remove \| rm <alias> [--path <p>]` | 移除整个远程仓库或其中单个已配置的 skill 路径。 |
 | `agstow update remote-skills` | 将所有已配置的远程 Git skills 同步至 `~/.agstow/skills/third-party/`（需要 `git`）。 |
-| `agstow group list \| ls` | 列出所有功能型 skill 分组及其成员数量。 |
-| `agstow group show <group>` | 查看 `<group>` 中的所有 selector 以及已订阅该分组的注册项目路径。 |
-| `agstow group add [--no-validate] <group> [selector...]` | 创建分组或向分组追加去重后的 selector（默认校验可解析性与扁平化目标冲突，传入 `--no-validate` 可跳过校验）。 |
-| `agstow group remove \| rm <group> <selector...>` | 从指定分组中移除一个或多个 selector。 |
+| `agstow group list \| ls` | 列出所有功能型分组及其各类型成员数量。 |
+| `agstow group show <group>` | 查看 `<group>` 中各类型（skills/rules/agents/commands 等）的全部条目以及已订阅该分组的注册项目路径。 |
+| `agstow group add [--no-validate] [--kind <k>] <group> <item...>` | 创建分组或向指定类型（`--kind` 默认 `skills`）追加去重后的条目（默认校验可解析性，传入 `--no-validate` 可跳过校验）。 |
+| `agstow group remove \| rm [--kind <k>] <group> <selector...>` | 从指定分组中精准移除某一类型（默认 `skills`）的一个或多个 selector。 |
 | `agstow group delete \| del <group>` | 删除指定分组（若仍有已注册项目订阅该分组则拒绝删除）。 |
-| `agstow import [flags] <group>` | 在当前项目订阅 `<group>` 并链接其包含的 skills。 |
-| `agstow unimport [--target <dir>] [--dry-run] <group>` | 取消当前项目对 `<group>` 的订阅，并安全清理不再被其他分组或显式链接需要的 skills。 |
-| `agstow sync [--dry-run] <group>` | 将 `<group>` 的最新成员变更同步到所有已订阅的注册项目。 |
-| `agstow doctor [--all-projects] [--fix] [--json] [--config <file>]` | 一键健康诊断（全局配置、远程缓存、项目链接、孤儿状态）。存在错误时先完整输出报告再以非零退出。`--fix` 仅执行安全无损修复；用户修改过的（`changed`）目标绝不覆盖。 |
+| `agstow import [flags] <group>` | 在当前项目订阅 `<group>`，并把该分组内全部类型（skills/rules/agents/commands 等）的资产挂载到所选目标目录。 |
+| `agstow unimport [--target .claude | --agent <name>...] [--git-exclude|--no-git-exclude] [--dry-run] <group>` | 取消当前项目对 `<group>` 的订阅，并按归属来源跨全部类型安全清理不再被其他分组或显式链接需要的链接。 |
+| `agstow sync [--dry-run] [--git-exclude|--no-git-exclude] <group>` | 将 `<group>` 的最新成员变更同步到所有已订阅的注册项目。 |
+| `agstow doctor [--all-projects] [--fix] [--json] [--git-exclude|--no-git-exclude] [--config <file>]` | 一键健康诊断（全局配置、远程缓存、项目链接、孤儿状态）。存在错误时先完整输出报告再以非零退出。`--fix` 仅执行安全无损修复；用户修改过的（`changed`）目标绝不覆盖。`--git-exclude`/`--no-git-exclude` 在 `--fix` 时最高优先级覆盖项目/全局配置。 |
 | `agstow completion <bash\|zsh\|fish\|powershell>` | 输出可直接 source/eval 的 Shell 补全脚本，覆盖全部命令、常用 flags 以及 group/remote/kind 动态候选。 |
 
 链接类命令（`link`、`unlink`、`apply`、`status`、`import`）支持的通用选项：
 - `--src <dir>`：临时覆盖资产库根目录。
 - `--target <dir>`：项目内目标根目录（默认 `.claude`）。
+- `--agent <name...>`：可重复、可逗号分隔、大小写不敏感的 agent 预设，解析为目标目录——`claude` → `.claude`、`agents`/`codex` → `.agents`、`cursor` → `.cursor`、`gemini` → `.gemini`、`copilot` → `.github/copilot`（自动去重；未知名称会列出全部支持的预设）。与 `--target` 合并去重。
+- `--git-exclude` / `--no-git-exclude`：临时覆盖 `info/exclude` 托管开关（两者同时传入会报错）。
 - `--config <file>`：只读外部 JSON 配置叠加文件（详见下方契约说明）。
-- `--dry-run`：仅预览操作，不修改任何链接、配置或锁文件。
+- `--dry-run`：仅预览操作，不修改任何链接、配置、锁文件或 `info/exclude`。
 - `--force`：当已有符号链接指向其他源路径时强制替换（适用于 `apply`、`link`、`import`）。
 - `--prune`：移除不再属于目标集合的已托管链接（适用于 `apply`）。
 
@@ -144,7 +148,49 @@ go build -o agstow .
 - `unlink --config <file>` 会移除匹配的托管链接并更新该目标目录的锁文件（除非同时传入 `--dry-run`），绝不修改外部 `--config` 文件，也绝不修改中央项目托管配置 `~/.agstow/projects/<id>/agstow.json`。
 - `unlink` 对分组保护遵循 fail-closed 原则：同时检查锁文件记录的分组归属来源（`ownerGroups`）并分别结合持久化项目配置与叠加配置解析受保护的 `skillGroups`，任一解析失败或命中分组成员都会在修改磁盘前中止。
 - `import --config <file> <group>` 会将订阅分组、根目录与 `projectRoot` 记录到中央项目托管状态中，且不修改外部 `--config` 文件。
-- 未使用 `--config` 时，一旦项目已有非空的 `links` 或 `skillGroups`，其托管配置将绑定到单一 `targetRoot`：写入类命令（`link`、`apply`、`import`）在不传 `--config` 时若尝试写入不同 `--target` 会被拒绝，直到改用已绑定目标、传入 `--config` 或先执行 `unlink`/`unimport`。`unlink` 作用于指定 `--target` 的锁文件，且仅在未传 `--config` 且 `--target` 与项目托管 `targetRoot` 一致时更新托管 `links`。相对路径 `--target` 必须保持在项目根目录以内；指向项目外部目录必须使用显式绝对路径。在大小写不敏感的文件系统（macOS APFS、Windows 以及大小写不敏感的 Linux 挂载）上，指向同一已存在目录的大小写变体（如 `.Mixed` 与 `.mixed`）会解析并复用同一份锁文件。
+- 未使用 `--config` 时，写入类命令通过 `--agent`/`--target` 选择目标目录。v1 旧式项目（顶层 `targetRoot`/`skillGroups`/`links`）保持单一目标绑定，直到下一次非 `--dry-run` 写盘时无损迁移为 v2，之后即可自由混用目标：裸 `apply` 依次应用项目全部已配置目标，`unlink` 同步更新对应目标的声明。相对路径 `--target` 必须保持在项目根目录以内；指向项目外部目录必须使用显式绝对路径。在大小写不敏感的文件系统（macOS APFS、Windows 以及大小写不敏感的 Linux 挂载）上，指向同一已存在目录的大小写变体（如 `.Mixed` 与 `.mixed`）会解析并复用同一份锁文件。
+
+### 多目标项目（schemaVersion 2）
+
+项目托管配置在首次非 `--dry-run` 写盘时无损迁移为 `"schemaVersion": 2`；每个目标目录独立保存 `skillGroups`/`links` 声明，并拥有独立的 `locks/` 锁文件：
+
+```json
+{
+  "schemaVersion": 2,
+  "projectRoot": "/path/to/my-project",
+  "sourceRoot": "/path/to/src",
+  "gitExclude": true,
+  "targets": {
+    ".claude": {
+      "skillGroups": ["backend"],
+      "links": {
+        "rules": ["memory.md"]
+      }
+    },
+    ".agents": {
+      "skillGroups": ["backend"]
+    }
+  }
+}
+```
+
+默认目标目录解析优先级：显式 `--agent`/`--target` → 项目已登记的 `targets` → 全局 `defaultTargets` → 全局 `targetRoot` → `.claude`。
+
+### 托管 `.git/info/exclude`
+
+当 `gitExclude` 生效（通过 `init --git-exclude` 设置全局默认、项目配置 `gitExclude` 覆盖，或单次运行 `--git-exclude`/`--no-git-exclude`）且项目位于 Git 仓库中时，写入类命令会在 `info/exclude` 中维护一个专属标记区块：
+
+```text
+# >>> agstow managed (do not edit manually) >>>
+/.claude/skills/my-skill
+/.claude/rules/memory.md
+# <<< agstow managed <<<
+```
+
+- 区块内路径相对 Git 仓库根、以 `/` 开头、统一正斜杠、去重并按字典序排序；汇总当前项目全部有效目标锁文件中位于仓库内的受管路径。
+- 普通 Git 仓库写入 `<repo>/.git/info/exclude`；`git worktree` 会解析 `gitdir:` 与 `commondir`，写入**共享的** `commondir/info/exclude`——受管链接在 worktree 与主仓中的 `git status --porcelain` 均保持为空。
+- 区块外的用户规则原样保留；关闭开关或受管路径清空时原子移除区块；非 Git 目录静默跳过；缺失 `info/` 目录按需创建；拒绝符号链接形式的 `info/exclude` 及其祖先。
+- `doctor` 在区块漂移时（启用但内容过期，或关闭但残留区块）报 `WARN`，`doctor --fix` 安全刷新；`--dry-run` 绝不写盘。
 
 ## 资产目录浏览
 
@@ -161,7 +207,7 @@ agstow catalog skills --query review
 agstow catalog --json
 ```
 
-技能按层级限定名展示（如 `custom/code-review`），其他类型按统一正斜杠的相对路径展示，已同步远程技能以 `third-party/<repo-alias>/<skill-name>` 列出。每项都附带按字母排序的所属功能分组列表；已配置但尚未同步的远程仓库或选择器会在 `pending` 区域单独提示，并给出重新同步指引（`agstow update remote-skills`）。
+技能按层级限定名展示（如 `custom/code-review`），其他类型按统一正斜杠的相对路径展示，已同步远程技能以 `third-party/<repo-alias>/<skill-name>` 列出。每项都附带按字母排序的所属资产套餐列表（跨该条目所属的全部类型交叉标注）；已配置但尚未同步的远程仓库或选择器会在 `pending` 区域单独提示，并给出重新同步指引（`agstow update remote-skills`）。
 
 ## 全局项目视图与清理
 
@@ -171,7 +217,7 @@ agstow catalog --json
 agstow projects
 # 共 2 个已登记项目：
 # - /work/api-server
-#     health=ok, projectRoot 在磁盘上, targets=[.claude], groups=[backend], links=3 (ok=3 missing=0 broken=0 changed=0)
+#     health=ok, projectRoot 在磁盘上, targets=[.agents, .claude], groups=[backend], links=5 (ok=5 missing=0 broken=0 changed=0)
 # - /work/old-prototype
 #     health=orphan, projectRoot 磁盘缺失, targets=[.claude], groups=[], links=2 (ok=0 missing=1 broken=0 changed=1)
 #     note: projectRoot is missing on disk
@@ -201,7 +247,7 @@ agstow projects forget /work/old-prototype
 
 `agstow doctor` 执行四大类检查并输出带 `OK`、`WARN`、`ERROR` 三级的逐项报告。存在任一错误时，进程在完整输出报告后以非零退出——脚本与人工都能看到全部信息：
 
-1. **全局配置**：`~/.agstow/agstow.json` 语法、sourceRoot 目录是否存在、proxy URL 合法性、`skill-groups.json` 语法，以及全部分组成员能否解析到本地或远程技能。
+1. **全局配置**：`~/.agstow/agstow.json` 语法、sourceRoot 目录是否存在、proxy URL 合法性、`skill-groups.json` 语法，以及所有分组内全部类型成员能否解析到本地或远程资产。
 2. **远程缓存一致性**：`foreignSkills` 配置 vs `remote-skills.lock.json` vs `~/.agstow/skills/third-party/` 缓存（未同步仓库、缓存缺失、孤立缓存或锁条目）。
 3. **项目链接健康度**：`broken`、`missing`、`changed` 及声明漂移（配置或分组已声明但锁中缺失，或锁中残留已无人声明的条目）。
 4. **孤儿状态**：已登记项目 projectRoot 磁盘不存在、`projectRoot` 哈希与目录名 `<project-sha256>` 不匹配、或项目配置/锁文件损坏。
@@ -213,7 +259,7 @@ agstow doctor --json             # 供 CI/脚本使用的结构化报告
 agstow doctor --fix              # 仅执行安全修复
 ```
 
-`--fix` 只执行安全无损修复——重建缺失的已声明链接、重指源仍存在的失效符号链接/junction（包括资产库重组后的场景）、清理失效无源的未声明链接及对应锁条目。**用户修改过的（`changed`）目标绝不覆盖、删除或强行替换**：它们保持 `WARN` 并提示手动处理——先自行备份并删除被替换的文件或目录；之后再按需运行 `agstow apply` 重建链接（若不再需要纳管，可运行 `agstow apply --prune` 清理过期锁条目）。`agstow unlink` 会拒绝 changed 目标，因此被替换目标的删除始终是手动步骤；绝不要试图用 `agstow apply` 重建未声明的链接。最终退出码始终反映修复后的真实健康度。
+`--fix` 只执行安全无损修复——重建缺失的已声明链接（跨全部目标目录）、重指源仍存在的失效符号链接/junction（包括资产库重组后的场景）、清理失效无源的未声明链接及对应锁条目，并安全刷新漂移的 `info/exclude` 托管区块。**用户修改过的（`changed`）目标绝不覆盖、删除或强行替换**：它们保持 `WARN` 并提示手动处理——先自行备份并删除被替换的文件或目录；之后再按需运行 `agstow apply` 重建链接（若不再需要纳管，可运行 `agstow apply --prune` 清理过期锁条目）。`agstow unlink` 会拒绝 changed 目标，因此被替换目标的删除始终是手动步骤；绝不要试图用 `agstow apply` 重建未声明的链接。最终退出码始终反映修复后的真实健康度。
 
 `--all-projects` 与 `--config` 互斥；外部 `--config` 始终只读、绝不被修改。`--fix` 不能与 `--config` 组合使用。
 
@@ -235,7 +281,7 @@ agstow completion fish > ~/.config/fish/completions/agstow.fish
 agstow completion powershell | Out-String | Invoke-Expression
 ```
 
-脚本覆盖全部命令与常用 flags，并通过隐藏的只读辅助命令 `agstow __complete` 动态提示 group 名称（`group`/`import`/`unimport`/`sync`）、remote 别名（`remote remove`）与资产类型；该辅助查询快速、零写盘，且在 `~/.agstow/` 未初始化时静默返回空输出。
+脚本覆盖全部命令与常用 flags（含 `--agent` 及其预设名、`--git-exclude`/`--no-git-exclude`、`group add/remove --kind`），并通过隐藏的只读辅助命令 `agstow __complete` 动态提示 group 名称（`group`/`import`/`unimport`/`sync`）、remote 别名（`remote remove`）与资产类型；该辅助查询快速、零写盘，且在 `~/.agstow/` 未初始化时静默返回空输出。
 
 ## 远程 Skills 管理
 
@@ -275,29 +321,47 @@ agstow init --src /path/to/my-agent-library --proxy socks5://127.0.0.1:1080
 
 代理环境变量**仅**在 `agstow update remote-skills` 和 `agstow remote add ... --sync` 执行期间传递给 `git` 子进程，且仅从全局 `~/.agstow/agstow.json` 读取。
 
-## 功能型 Skill 分组
+## 功能型分组升级为通用资产套餐
 
-在 `~/.agstow/skill-groups.json` 中按场景/角色组织技能，并通过 `agstow group` 进行管理：
+在 `~/.agstow/skill-groups.json` 中按场景/角色组织资产，并通过 `agstow group` 进行管理。旧格式为纯字符串数组（等价于 `skills`），新格式可按资产类型声明多类成员（`rules`、`agents`、`commands` 等）：
+
+```json
+{
+  "groups": {
+    "go-backend": {
+      "skills": ["superpowers/test-driven-development", "third-party/example/code-review"],
+      "rules": ["go-style.md"],
+      "agents": ["reviewer.md"],
+      "commands": ["git/commit.md"]
+    },
+    "docs": ["custom/writing-skill"]
+  }
+}
+```
 
 ```sh
 # 创建分组并添加经过校验的 skill selectors
 agstow group add backend custom/code-review third-party/acme/lint
 
-# 提前添加尚未创建的 skill selector
+# 向同一套餐追加 rules 与 commands
+agstow group add backend --kind rules go-style.md
+agstow group add backend --kind commands git/commit.md
+
+# 提前添加尚未创建的 selector
 agstow group add backend custom/upcoming-skill --no-validate
 
-# 查看分组成员及所有订阅该分组的项目
+# 按类型查看分组成员及所有订阅该分组的项目
 agstow group show backend
 
-# 在当前项目订阅分组
+# 在当前项目订阅分组（挂载组内全部类型资产）
 cd /path/to/your-project
 agstow import backend
 
-# 调整分组成员并批量同步到所有已订阅项目
-agstow group remove backend custom/upcoming-skill
+# 调整分组成员并批量同步到所有已订阅项目（含项目内全部目标目录）
+agstow group remove backend --kind rules go-style.md
 agstow sync backend
 
-# 在当前项目退订分组（会自动保留仍被其他分组或显式链接使用的 skill）
+# 在当前项目退订分组（会自动保留仍被其他分组或显式链接使用的资产）
 agstow unimport backend
 
 # 当没有任何项目订阅时删除分组
@@ -308,7 +372,7 @@ agstow group delete backend
 
 ### 收紧裸 `apply` 与新增 `apply --all`
 
-- 当项目既没有配置 `links` 也没有订阅 `skillGroups` 时，直接运行 `agstow apply` 会返回清晰指引错误（提示使用 `link`、`import` 或 `apply --all`），且保持零副作用（不会创建任何链接、目标目录、锁文件或项目状态目录/锁文件）。
+- 当项目既没有配置 `links` 也没有订阅 `skillGroups` 时，直接运行 `agstow apply` 会返回清晰指引错误（提示使用 `link`、`import` 或 `apply --all`），且保持零副作用（不会创建任何链接、目标目录、锁文件或项目状态目录/锁文件）。项目已有多个已配置目标时，裸 `apply` 会依次应用全部目标；`--agent`/`--target` 可将其限定到所选目标。
 - 若希望在未配置的新项目中显式链接资产库和远程技能中的所有可用类型，请传入 `--all`：
 
   ```sh
@@ -319,7 +383,7 @@ agstow group delete backend
 
 ### 无漂移的 `unlink` 与回滚保障
 
-- `agstow status` 会校验每条锁记录并报告实际状态：`ok`、`missing`、`broken`（悬空符号链接/目录联接，或源文件已缺失的硬链接）或 `changed`。
+- `agstow status` 会校验每条锁记录并报告实际状态：`ok`、`missing`、`broken`（悬空符号链接/目录联接，或源文件已缺失的硬链接）或 `changed`。未指定 `--target`/`--agent` 时按目标目录分节展示全部已配置目标；单一目标时输出与旧版完全一致。
 - 在修改磁盘前，`agstow unlink` 仅以项目+目标锁文件作为归属依据（绝不误删用户手工创建的符号链接；悬空托管符号链接仍可安全清理，而源文件缺失的硬链接继续受 `os.SameFile` 安全校验保护），按严格优先级匹配 selector（精确目标/名称 > 分组/分类 > 唯一简写，拒绝歧义简写），并以 fail-closed 方式校验分组归属（结合锁文件记录的 `ownerGroups` 及持久化/叠加配置中的 `skillGroups`）。若命中分组托管的 skill，`unlink` 会在修改任何文件前中止，并提示运行 `agstow unimport <group>` 或修改分组后执行 `agstow sync <group>`。
 - 在未使用 `--config` 且目标匹配项目托管 `targetRoot` 移除显式配置的资产时，`agstow` 会先结合持久化项目配置预计算并校验更新后的锁文件与 `~/.agstow/projects/<id>/agstow.json`：
   - 若某个 selector 解析出的全部目标均被移除，则直接删除该 selector。
@@ -345,8 +409,8 @@ agstow group delete backend
 
 ```text
 ~/.agstow/
-├── agstow.json                         # 全局配置（sourceRoot、targetRoot、proxy、foreignSkills）
-├── skill-groups.json                   # 功能型 skill 分组定义
+├── agstow.json                         # 全局配置（sourceRoot、targetRoot/defaultTargets、proxy、foreignSkills、gitExclude）
+├── skill-groups.json                   # 功能型分组定义（旧数组格式或多类型对象格式）
 ├── remote-skills.lock.json             # 远程第三方 Git skills 同步锁文件
 ├── skills/
 │   └── third-party/
@@ -354,17 +418,19 @@ agstow group delete backend
 │           └── <skill-name>/SKILL.md   # 远程 skills 本地缓存
 └── projects/
     └── <sha256-of-project-root>/
-        ├── agstow.json                 # 项目托管配置（projectRoot、targetRoot、skillGroups、links）
+        ├── agstow.json                 # 项目托管配置（schemaVersion 2：按目标目录隔离的 skillGroups/links）
         └── locks/
             └── <sha256-of-target-root>.lock.json  # 按目标目录隔离的托管链接账本
 ```
 
-最小初始化示例见 [`agstow.example.json`](agstow.example.json) 与 [`skill-groups.example.json`](skill-groups.example.json)。也可以按需在 `~/.agstow/agstow.json` 中配置可选的 `proxy` 与全局默认 `links`：
+最小初始化示例见 [`agstow.example.json`](agstow.example.json) 与 [`skill-groups.example.json`](skill-groups.example.json)。也可以按需在 `~/.agstow/agstow.json` 中配置可选的 `proxy`、`defaultTargets`（或旧式 `targetRoot`）、`gitExclude` 与全局默认 `links`：
 
 ```json
 {
   "sourceRoot": "/path/to/my-agent-library",
   "targetRoot": ".claude",
+  "defaultTargets": [".claude", ".agents"],
+  "gitExclude": false,
   "proxy": "http://127.0.0.1:8080",
   "foreignSkills": [],
   "links": {

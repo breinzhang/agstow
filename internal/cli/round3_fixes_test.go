@@ -47,7 +47,10 @@ func TestTargetRootSymlinkAncestorAboveTargetAndSelectorWhitespaceDots(t *testin
 	})
 }
 
-// Round 3 #4: Cross-target protection across link, import, and apply.
+// Round 3 #4 (superseded by P2): native multi-target projects keep fully
+// independent declarations per target, so cross-target link/import/apply
+// with an explicit --target must succeed and record isolated state. The
+// old single-target mixing rejection now only guards the unpinned flow.
 func TestCrossTargetWriteRejectionWithoutExternalConfig(t *testing.T) {
 	_, source, project := groupFixture(t)
 	writeTestFile(t, filepath.Join(source, "skills", "local", "three", "SKILL.md"))
@@ -56,14 +59,25 @@ func TestCrossTargetWriteRejectionWithoutExternalConfig(t *testing.T) {
 		if err := cmdLink([]string{"skills", "local/one"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := cmdLink([]string{"--target", ".agents", "skills", "local/two"}); err == nil || !strings.Contains(err.Error(), "already configured for targetRoot") {
-			t.Fatalf("expected cross-target link rejection, got %v", err)
+		// P2: explicit --agent targeting a different preset works in isolation.
+		if err := cmdLink([]string{"--agent", "codex", "skills", "local/two"}); err != nil {
+			t.Fatalf("expected multi-target link to succeed, got %v", err)
 		}
-		if err := cmdImport([]string{"--target", ".agents", "编程"}); err == nil || !strings.Contains(err.Error(), "already configured for targetRoot") {
-			t.Fatalf("expected cross-target import rejection, got %v", err)
+		agentsSkill := filepath.Join(project, ".agents", "skills", "two")
+		if info, err := os.Lstat(agentsSkill); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected symlink at %s, got %v", agentsSkill, err)
 		}
-		if err := cmdApply([]string{"--target", ".agents"}); err == nil || !strings.Contains(err.Error(), "already configured for targetRoot") {
-			t.Fatalf("expected cross-target apply rejection, got %v", err)
+		// Project state now carries both targets.
+		statePath, err := currentProjectConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := readProjectConfigView(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Targets) != 2 {
+			t.Fatalf("expected 2 registered targets, got %d (%v)", len(view.Targets), view.Targets)
 		}
 	})
 }
@@ -266,6 +280,8 @@ func TestUnimportStrictTargetMatchAndPreservesApplyAllLinks(t *testing.T) {
 		}
 
 		// Mismatched --target must fail without touching links or subscription.
+		// (P2: records may hold several targets, so the check runs against the
+		// configured target set; "编程" is subscribed to .claude only.)
 		if err := cmdUnimport([]string{"--target", ".agents", "编程"}); err == nil || !strings.Contains(err.Error(), "does not match") {
 			t.Fatalf("expected mismatched target error, got %v", err)
 		}

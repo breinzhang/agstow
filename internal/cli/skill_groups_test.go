@@ -30,13 +30,21 @@ func writeTestGroups(t *testing.T, groups map[string][]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(skillGroupConfig{Groups: groups})
+	data, err := json.Marshal(skillGroupConfig{Groups: toAnyGroups(groups)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func toAnyGroups(groups map[string][]string) map[string]any {
+	out := make(map[string]any, len(groups))
+	for name, skills := range groups {
+		out[name] = skills
+	}
+	return out
 }
 
 func runGroupCommand(t *testing.T, project string, command func([]string) error, args ...string) {
