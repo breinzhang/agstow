@@ -194,7 +194,9 @@ func TestMultiKindGroupEndToEnd(t *testing.T) {
 	// doctor degraded mode: resolution fails but group-owned entries of any
 	// kind keep their declared protection (C1 + no skills hardcoding).
 	withWorkingDir(t, project, func() {
-		if err := os.Remove(filepath.Join(source, "prompts", "plan.md")); err != nil {
+		prompt := filepath.Join(source, "prompts", "plan.md")
+		movedPrompt := filepath.Join(source, "plan.md")
+		if err := os.Rename(prompt, movedPrompt); err != nil {
 			t.Fatal(err)
 		}
 		// Re-pin the v2 state with the same subscription so the degraded run
@@ -228,6 +230,11 @@ func TestMultiKindGroupEndToEnd(t *testing.T) {
 		}
 		if !sawDegrade {
 			t.Fatalf("doctor did not enter degraded mode; checks=%+v", doctorScopeChecks(report, project))
+		}
+		// Restore the original file so Windows can verify the hardlink's
+		// identity before unimport removes it.
+		if err := os.Rename(movedPrompt, prompt); err != nil {
+			t.Fatal(err)
 		}
 	})
 

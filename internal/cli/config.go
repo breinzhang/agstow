@@ -1232,6 +1232,16 @@ func reachablePathVariants(path string) ([]string, error) {
 			variants = append(variants, realTarget)
 		}
 	}
+	// filepath.EvalSymlinks skips Windows junctions when they do not
+	// carry ModeSymlink. Readlink can still resolve the junction itself.
+	if runtime.GOOS == "windows" {
+		if target, linkErr := os.Readlink(canonical); linkErr == nil {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(canonical), target)
+			}
+			variants = append(variants, target)
+		}
+	}
 	return variants, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,10 +261,6 @@ func TestUpdateRemoteSkillsExistingUpdateLockDoesNotModifyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer heldLock.release()
-	updateLockBefore, err := os.ReadFile(updateLockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	stateLockBefore, err := os.ReadFile(stateLockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -283,12 +280,15 @@ func TestUpdateRemoteSkillsExistingUpdateLockDoesNotModifyState(t *testing.T) {
 	if !bytes.Equal(stateLockBefore, stateLockAfter) {
 		t.Fatalf("state lock changed while update lock existed\nbefore: %s\nafter: %s", stateLockBefore, stateLockAfter)
 	}
+	if err := heldLock.release(); err != nil {
+		t.Fatal(err)
+	}
 	updateLockAfter, err := os.ReadFile(updateLockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(updateLockBefore, updateLockAfter) {
-		t.Fatalf("held advisory lock file changed\nbefore: %s\nafter: %s", updateLockBefore, updateLockAfter)
+	if want := fmt.Sprintf("%d\n", os.Getpid()); string(updateLockAfter) != want {
+		t.Fatalf("held lock file changed: got %q, want %q", updateLockAfter, want)
 	}
 }
 
@@ -790,6 +790,11 @@ func requireGit(t *testing.T) {
 
 func newRemoteSkillsTestRepo(t *testing.T, path string, files map[string]string) string {
 	t.Helper()
+	// The clone spawned by agstow must preserve the fixture's bytes, even
+	// when the system Git configuration enables CRLF conversion.
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "false")
 	if err := os.MkdirAll(path, 0755); err != nil {
 		t.Fatal(err)
 	}

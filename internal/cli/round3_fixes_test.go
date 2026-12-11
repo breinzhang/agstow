@@ -64,9 +64,7 @@ func TestCrossTargetWriteRejectionWithoutExternalConfig(t *testing.T) {
 			t.Fatalf("expected multi-target link to succeed, got %v", err)
 		}
 		agentsSkill := filepath.Join(project, ".agents", "skills", "two")
-		if info, err := os.Lstat(agentsSkill); err != nil || info.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("expected symlink at %s, got %v", agentsSkill, err)
-		}
+		assertLinkedTo(t, agentsSkill, filepath.Join(source, "skills", "local", "two"))
 		// Project state now carries both targets.
 		statePath, err := currentProjectConfigPath()
 		if err != nil {

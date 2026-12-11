@@ -255,7 +255,7 @@ func TestDoctorExternalV1ConfigOverridesRegisteredStateTargets(t *testing.T) {
 	}
 	betaOK := false
 	for _, c := range checks {
-		if c.Level == doctorLevelOK && strings.Contains(c.Message, "skills/beta") {
+		if c.Level == doctorLevelOK && strings.Contains(c.Message, filepath.Join("skills", "beta")) {
 			betaOK = true
 		}
 	}

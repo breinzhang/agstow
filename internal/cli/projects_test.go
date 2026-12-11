@@ -57,7 +57,7 @@ func TestProjectsListShowsRegisteredProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("projects failed: %v", err)
 	}
-	if !strings.Contains(out, "1 registered project") || !strings.Contains(out, projectDir) {
+	if !strings.Contains(out, "1 registered project") || !strings.Contains(out, canonTestPath(t, projectDir)) {
 		t.Fatalf("unexpected projects output:\n%s", out)
 	}
 	if !strings.Contains(out, "health=ok") || !strings.Contains(out, "links=1 (ok=1 missing=0 broken=0 changed=0)") {
@@ -86,8 +86,9 @@ func TestProjectsListShowsRegisteredProject(t *testing.T) {
 
 func TestProjectsListSortedAndDegraded(t *testing.T) {
 	_, src, _ := projectsEnv(t)
-	dirA := filepath.Join(t.TempDir(), "aaa")
-	dirB := filepath.Join(t.TempDir(), "zzz")
+	workspace := t.TempDir()
+	dirA := filepath.Join(workspace, "aaa")
+	dirB := filepath.Join(workspace, "zzz")
 	mkdirTestDir(t, dirA)
 	mkdirTestDir(t, dirB)
 	home, err := os.UserHomeDir()
@@ -116,8 +117,8 @@ func TestProjectsListSortedAndDegraded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("projects failed: %v", err)
 	}
-	idxA := strings.Index(out, dirA)
-	idxB := strings.Index(out, dirB)
+	idxA := strings.Index(out, canonTestPath(t, dirA))
+	idxB := strings.Index(out, canonTestPath(t, dirB))
 	if idxA < 0 || idxB < 0 || idxA > idxB {
 		t.Fatalf("projects not sorted by projectRoot:\n%s", out)
 	}

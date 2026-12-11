@@ -40,16 +40,9 @@ func TestApplyExternalV1InheritsProjectSourceRootOverGlobal(t *testing.T) {
 			t.Fatalf("apply --config (v1 overlay omitting sourceRoot): %v", err)
 		}
 		linkPath := filepath.Join(proj, ".claude", "rules", "style.md")
-		resolved, err := os.Readlink(linkPath)
-		if err != nil {
-			t.Fatalf("read target link: %v", err)
-		}
-		if !strings.HasPrefix(resolved, projectSrc) {
-			t.Fatalf("link %s must resolve inside the PROJECT sourceRoot %s, got %s", linkPath, projectSrc, resolved)
-		}
+		assertLinkedTo(t, linkPath, filepath.Join(projectSrc, "rules", "style.md"))
 		// Doctor must diagnose the very same sourceRoot.
-		var report doctorReport
-		report, _, err = doctorJSONTolerant(t, "--json", "--config", overlay)
+		report, _, err := doctorJSONTolerant(t, "--json", "--config", overlay)
 		if err != nil {
 			t.Fatalf("doctor --config must be clean: %v\nchecks: %+v", err, report)
 		}
@@ -335,13 +328,7 @@ func TestApplyPruneExternalV1OverLegacyV1ProjectKeepsManagedLink(t *testing.T) {
 		}
 		// The persisted beta link must survive the prune…
 		betaPath := filepath.Join(proj, ".claude", "skills", "beta")
-		info, err := os.Lstat(betaPath)
-		if err != nil {
-			t.Fatalf("apply --prune deleted the legacy record's managed link %s: %v", betaPath, err)
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("%s must still be a symlink", betaPath)
-		}
+		assertLinkedTo(t, betaPath, filepath.Join(src, "skills", "beta"))
 		// …and the overlay's new declaration must be mounted.
 		if _, err := os.Lstat(filepath.Join(proj, ".claude", "rules", "style.md")); err != nil {
 			t.Fatalf(".claude/rules/style.md must be linked: %v", err)

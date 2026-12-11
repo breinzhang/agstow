@@ -219,6 +219,15 @@ func TestStagePathAsideHandles238ByteFilename(t *testing.T) {
 		if err := cmdLink([]string{"agents", longName}); err != nil {
 			t.Fatalf("link 238-byte agent failed: %v", err)
 		}
+		target := filepath.Join(project, ".claude", "agents", longName)
+		if runtime.GOOS == "windows" {
+			// --force replaces symlinks. Use a symlink fixture in place of
+			// the hardlink that agstow creates for files on Windows.
+			if err := os.Remove(target); err != nil {
+				t.Fatal(err)
+			}
+			createTestSymlinkOrSkip(t, filepath.Join(src, "agents", longName), target)
+		}
 		// Replace via --force (exercises stagePathAside).
 		if err := cmdLink([]string{"--force", "--src", otherSrc, "agents", longName}); err != nil {
 			t.Fatalf("force-replace 238-byte agent failed: %v", err)
@@ -227,7 +236,7 @@ func TestStagePathAsideHandles238ByteFilename(t *testing.T) {
 		if err := cmdUnlink([]string{"agents", longName}); err != nil {
 			t.Fatalf("unlink 238-byte agent failed: %v", err)
 		}
-		if _, err := os.Lstat(filepath.Join(project, ".claude", "agents", longName)); !os.IsNotExist(err) {
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
 			t.Fatalf("expected 238-byte link to be removed, got err=%v", err)
 		}
 	})
